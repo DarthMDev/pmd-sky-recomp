@@ -310,8 +310,16 @@ void TestDungeonEntityOamOwnership() {
     assert(!raster.MidpointOffsets(0, 0, offsets));
     frame(101, 0, 11, true, true); // The published OAM differs from the guest list.
     assert(!raster.MidpointOffsets(0, 0, offsets));
+
+    // Matching hardware attributes on the next raster cannot revive the
+    // previously rejected list. Its positions came from an earlier draw.
+    raster.BeginFrame(GuestMemoryView(ram.data(), ram.size()), pmdsky::Region::NA,
+                      (uint64_t{dungeon} << 16) | 0x0102);
+    oam[8] ^= 1;
+    raster.LatchOam(oam.data());
+    raster.FinishFrame(true);
     frame(102, 0, 11, true);
-    assert(!raster.MidpointOffsets(0, 0, offsets)); // A rejected raster breaks history.
+    assert(!raster.MidpointOffsets(0, 0, offsets));
     frame(103, 0, 11, true, false, false);
     assert(!raster.MidpointOffsets(0, 0, offsets));
     frame(104, 0, 11, true);

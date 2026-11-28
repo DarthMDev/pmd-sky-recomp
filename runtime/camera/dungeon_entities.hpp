@@ -68,7 +68,7 @@ private:
     pmdsky::Region region_ = pmdsky::Region::NA;
     uint64_t identity_ = 0;
     uint64_t group_sequence_ = 0;
-    uint64_t last_latched_sequence_ = 0;
+    uint64_t last_evaluated_sequence_ = 0;
     uint32_t entity_ = 0;
     uint32_t entity_return_ = 0, entity_sp_ = 0;
     Submission submission_{};

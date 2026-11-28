@@ -179,11 +179,10 @@ void DungeonEntityRaster::LatchOam(const uint8_t* oam) {
     pending_.valid = false;
     // A retained list still has screen coordinates from its original draw.
     // It cannot be paired with the camera from a later raster.
-    if (Enabled() && copied_.sequence != last_latched_sequence_ &&
-        SameFloor() && MatchesOam(copied_, oam)) {
+    if (!Enabled() || copied_.sequence == last_evaluated_sequence_) return;
+    last_evaluated_sequence_ = copied_.sequence;
+    if (SameFloor() && MatchesOam(copied_, oam))
         pending_ = copied_;
-        last_latched_sequence_ = copied_.sequence;
-    }
 }
 
 void DungeonEntityRaster::FinishFrame(bool valid) {
