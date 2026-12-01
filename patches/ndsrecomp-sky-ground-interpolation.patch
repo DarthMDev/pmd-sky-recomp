@@ -1,5 +1,5 @@
 diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
-index 848cc2f39537b1bf79fed62978094fb00f046981..f817eb9864c42282d4bc0920f82d39f5dadbdda3 100644
+index 848cc2f39537b1bf79fed62978094fb00f046981..b12512f2bd4fa11c6bc7e1380acdeb2e7a30c395 100644
 --- a/runner/src/frontend.cpp
 +++ b/runner/src/frontend.cpp
 @@ -3191,12 +3191,16 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
@@ -163,13 +163,16 @@ index 848cc2f39537b1bf79fed62978094fb00f046981..f817eb9864c42282d4bc0920f82d39f5
                  }
              } else {
                  if (((options.adaptive_screens & NDS_ADAPTIVE_TOP) || native_hd) && !direct_present)
-@@ -4946,14 +5007,16 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -4945,15 +5006,19 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+                 set_render_logical_size(presentation.renderers[0], layout_w, kScreenHeight * 2);
              }
          }
++        // A cut skips the midpoint into this frame. Its validated OAM still
++        // provides history for the next frame in the same scene.
          if (entity_raster.Enabled())
 -            entity_raster.FinishFrame(valid_dungeon_raster);
 -        const bool dungeon_transition = dungeon_camera_enabled &&
-+            entity_raster.FinishFrame(valid_dungeon_raster || (valid_ground_raster && !ground_cut));
++            entity_raster.FinishFrame(valid_dungeon_raster || valid_ground_raster);
 +        const bool dungeon_transition = sky_midpoints_enabled &&
              (dungeon_before_raster != current_dungeon_identity ||
               previous_dungeon_identity != current_dungeon_identity ||
@@ -183,7 +186,7 @@ index 848cc2f39537b1bf79fed62978094fb00f046981..f817eb9864c42282d4bc0920f82d39f5
              !direct_present &&
              blend_cache.widths[0] == top_width &&
              blend_cache.widths[1] == bottom_width && audio_started &&
-@@ -4964,7 +5027,8 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -4964,7 +5029,8 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
              bool camera_cut = false;
              bool camera_moved = false;
              bool entities_moved = false;
@@ -193,7 +196,7 @@ index 848cc2f39537b1bf79fed62978094fb00f046981..f817eb9864c42282d4bc0920f82d39f5
                  const auto camera_frame = camera_interpolator.EvaluateSubFrame(0.5f);
                  camera_cut = camera_frame.camera_snapped;
                  const int16_t dx = camera_frame.camera_subpixel_dx_q8;
-@@ -4988,8 +5052,25 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -4988,8 +5054,25 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                      }
                  }
              }
@@ -220,7 +223,7 @@ index 848cc2f39537b1bf79fed62978094fb00f046981..f817eb9864c42282d4bc0920f82d39f5
                  if (cpu_weather.in_dungeon) {
                      auto& graded = blend_cache.blended[game_screen];
                      std::copy_n(camera_pixels, graded.size(), graded.data());
-@@ -5022,11 +5103,14 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -5022,11 +5105,14 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                  phase_swap_ticks += synthetic_ticks.swap;
                  ++synthetic_presents;
                  if (camera_pixels && camera_moved) ++dungeon_camera_presents;
@@ -236,7 +239,7 @@ index 848cc2f39537b1bf79fed62978094fb00f046981..f817eb9864c42282d4bc0920f82d39f5
          previous_game_screen = sky_game_screen;
          previous_dungeon_identity = current_dungeon_identity;
          const PresentationTicks presentation_ticks = present_screens(
-@@ -5413,14 +5497,15 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -5413,14 +5499,15 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
              phase_swap_ticks * tick_seconds);
          std::fprintf(stderr,
              "[sdl] frame interpolation: mode=%s active=%u refresh=%dHz "
@@ -255,7 +258,7 @@ index 848cc2f39537b1bf79fed62978094fb00f046981..f817eb9864c42282d4bc0920f82d39f5
      }
      const bool audio_failed = audio_queue_error ||
 diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
-index 797b3154a866a06d59c7a6bd228ababf5ad11594..b61af28c96c7178d4a08b4e1087cd2444b5b1985 100644
+index 797b3154a866a06d59c7a6bd228ababf5ad11594..265ecff03437e8f5071f9702679c80bc9860e0c3 100644
 --- a/runner/src/gpu2d.cpp
 +++ b/runner/src/gpu2d.cpp
 @@ -161,8 +161,22 @@ struct DungeonRaster {
@@ -577,7 +580,7 @@ index 797b3154a866a06d59c7a6bd228ababf5ad11594..b61af28c96c7178d4a08b4e1087cd244
              const auto sample = [&](TextLine& row, int sx, int sy, bool native,
                                      int terrain_tap_x = 0, int terrain_tap_y = 0) {
                  Pixel front = top;
-@@ -3408,7 +3537,15 @@ void nds_gpu2d_capture_dungeon_raster(bool enabled) {
+@@ -3408,7 +3537,19 @@ void nds_gpu2d_capture_dungeon_raster(bool enabled) {
      g_capture_dungeon_raster = enabled;
  }
  
@@ -586,15 +589,19 @@ index 797b3154a866a06d59c7a6bd228ababf5ad11594..b61af28c96c7178d4a08b4e1087cd244
 +    g_capture_ground_raster = enabled;
 +}
 +
-+void nds_gpu2d_note_vram_change(const uint8_t* block) {
++void nds_gpu2d_note_vram_change(const uint8_t* block, uint8_t usage) {
 +    if (g_capture_ground_raster) {
 +        auto& ground = g_ground_raster[g_front ^ 1];
-+        if (ground.lines > 0 && ground.lines < 192) ground.lines = -1;
++        if (ground.lines > 0 && ground.lines < 192 &&
++            (!block || (usage & NDS_GPU2D_ENGINE_A_TILES) ||
++             ((usage & NDS_GPU2D_ENGINE_A_BG_EXT) && ground.view.bg_ext_palette) ||
++             ((usage & NDS_GPU2D_ENGINE_A_OBJ_EXT) && ground.view.obj_ext_palette)))
++            ground.lines = -1;
 +    }
      if (!g_capture_dungeon_raster) return;
      auto& raster = g_dungeon_raster[g_front ^ 1];
      if (raster.lines <= 0 || raster.lines >= 192 || raster.terrain_changed) return;
-@@ -3455,6 +3592,57 @@ const uint32_t* nds_gpu2d_dungeon_camera_frame(int screen, uint16_t width,
+@@ -3455,6 +3596,57 @@ const uint32_t* nds_gpu2d_dungeon_camera_frame(int screen, uint16_t width,
          ? midpoint.data() : nullptr;
  }
  
@@ -653,15 +660,20 @@ index 797b3154a866a06d59c7a6bd228ababf5ad11594..b61af28c96c7178d4a08b4e1087cd244
      NdsGpu2dScene scene, const NdsGpu2dDungeonMap* dungeon_map) {
      drain_pool(NDS_GPU2D_FENCE_PRESENT);
 diff --git a/runner/src/gpu2d.h b/runner/src/gpu2d.h
-index f61c1fff093a9097eac63c846e3b3ea0320c0b26..d080cbd19df8cf63f693517005b6715744413713 100644
+index f61c1fff093a9097eac63c846e3b3ea0320c0b26..2b7b9df9b6c98c8594f3576470740d665db05679 100644
 --- a/runner/src/gpu2d.h
 +++ b/runner/src/gpu2d.h
-@@ -87,13 +87,23 @@ struct NdsGpu2dDungeonMap {
+@@ -87,13 +87,28 @@ struct NdsGpu2dDungeonMap {
  // Capture the engine-A HUD, OAM, scroll, and weather for midpoint presentation.
  void nds_gpu2d_capture_dungeon_raster(bool enabled);
  // A null block invalidates the snapshot on a VRAM remap.
 -void nds_gpu2d_note_dungeon_vram_change(const uint8_t* block);
-+void nds_gpu2d_note_vram_change(const uint8_t* block);
++enum NdsGpu2dVramUsage : uint8_t {
++    NDS_GPU2D_ENGINE_A_TILES = 1,
++    NDS_GPU2D_ENGINE_A_BG_EXT = 2,
++    NDS_GPU2D_ENGINE_A_OBJ_EXT = 4,
++};
++void nds_gpu2d_note_vram_change(const uint8_t* block, uint8_t usage);
  bool nds_gpu2d_dungeon_scroll(int screen, uint16_t& x, uint16_t& y);
  // Host-only midpoint surface. The map must cover the shifted viewport taps.
  // A null result means the current frame could not be reproduced safely.
@@ -682,28 +694,59 @@ index f61c1fff093a9097eac63c846e3b3ea0320c0b26..d080cbd19df8cf63f693517005b67157
  // active for this physical LCD.
  const uint32_t* nds_gpu2d_adaptive_framebuffer(int screen, uint16_t* width,
 diff --git a/runner/src/vram.cpp b/runner/src/vram.cpp
-index 019f829e5e73dcdaae2f5baeb9d57ea25a624563..5b8f4f4af9f2bcbe8a3039288c9cf4728968655e 100644
+index 019f829e5e73dcdaae2f5baeb9d57ea25a624563..706c69d5e7b6dfa31bc4a12098ec917ef586654a 100644
 --- a/runner/src/vram.cpp
 +++ b/runner/src/vram.cpp
-@@ -97,7 +97,7 @@ void bank_write(unsigned bank, uint32_t addr, uint32_t value, uint32_t width) {
+@@ -47,6 +47,7 @@ std::array<uint16_t, 8> g_texpal{};
+ std::array<uint16_t, 2> g_arm7{};
+ std::array<NdsVramRendererView, 2> g_renderer_view{};
+ uint64_t g_texture_generation = 1;
++std::array<uint8_t, 9> g_engine_a_vram_usage{};
+ 
+ const uint8_t* direct_chunk(uint16_t mask, uint32_t virtual_base) {
+     if (!mask || (mask & (mask - 1u))) return nullptr;
+@@ -57,6 +58,22 @@ const uint8_t* direct_chunk(uint16_t mask, uint32_t virtual_base) {
+ 
+ void refresh_renderer_views() {
+     g_renderer_view = {};
++    // Cache the engine-A dependencies once per remap. VRAM writes use the
++    // physical bank because guest addresses can alias the renderer's data.
++    const auto bank_mask = [](const auto& map) {
++        unsigned banks = 0;
++        for (const auto mask : map) banks |= mask;
++        return banks;
++    };
++    const unsigned tiles = bank_mask(g_abg) | bank_mask(g_aobj);
++    const unsigned bg_ext = bank_mask(g_abg_ext);
++    for (unsigned bank = 0; bank < g_engine_a_vram_usage.size(); ++bank) {
++        const unsigned bit = 1u << bank;
++        g_engine_a_vram_usage[bank] =
++            (tiles & bit ? NDS_GPU2D_ENGINE_A_TILES : 0) |
++            (bg_ext & bit ? NDS_GPU2D_ENGINE_A_BG_EXT : 0) |
++            (g_aobj_ext & bit ? NDS_GPU2D_ENGINE_A_OBJ_EXT : 0);
++    }
+     for (uint32_t chunk = 0; chunk < 32; ++chunk)
+         g_renderer_view[0].bg[chunk] =
+             direct_chunk(g_abg[chunk], chunk << 14u);
+@@ -97,7 +114,7 @@ void bank_write(unsigned bank, uint32_t addr, uint32_t value, uint32_t width) {
      if (bank >= 9) return;
      const uint32_t off = addr & (kBankSize[bank] - 1u);
      const uint32_t physical = kBankOffset[bank] + off;
 -    nds_gpu2d_note_dungeon_vram_change(&g_vram[physical & ~0x3FFFu]);
-+    nds_gpu2d_note_vram_change(&g_vram[physical & ~0x3FFFu]);
++    nds_gpu2d_note_vram_change(&g_vram[physical & ~0x3FFFu], g_engine_a_vram_usage[bank]);
      store(&g_vram[physical], value, width);
      const uint32_t end = std::min<uint32_t>(kTotalVram, physical + width);
      std::fill(g_vram_written.begin() + physical,
-@@ -395,7 +395,7 @@ void nds_vram_map(unsigned bank, uint8_t value) {
+@@ -395,7 +412,7 @@ void nds_vram_map(unsigned bank, uint8_t value) {
      if (next == g_cnt[bank]) return;
      // A remap rebuilds the flattened renderer views a worker dereferences.
      nds_gpu2d_memory_fence(NDS_GPU2D_FENCE_VRAMCNT);
 -    nds_gpu2d_note_dungeon_vram_change(nullptr);
-+    nds_gpu2d_note_vram_change(nullptr);
++    nds_gpu2d_note_vram_change(nullptr, 0);
      apply_map(bank, g_cnt[bank], false);
      g_cnt[bank] = next;
      apply_map(bank, next, true);
-@@ -580,6 +580,28 @@ const uint8_t* nds_vram_renderer_oam(int engine) {
+@@ -580,6 +597,28 @@ const uint8_t* nds_vram_renderer_oam(int engine) {
      return (nds_powercontrol9() & bit) ? g_oam.data() + engine * 0x400u
                                       : nullptr;
  }
@@ -750,7 +793,7 @@ index 942493b98c67b6d1fcb58a66a090ef6fb7e83256..6719d339974afd261e3adc0ad87e161b
  
  // 3D renderer flattened texture views: refresh the OR-combined texture-slot
 diff --git a/runner/tests/gpu2d_window_test.cpp b/runner/tests/gpu2d_window_test.cpp
-index fe767258e6c72f3635ba323709988609f27d6f6e..de3712badfcd659cccf756a1b3ccf810667d8868 100644
+index fe767258e6c72f3635ba323709988609f27d6f6e..fa39d81f1baaf3700279fd70ded2311d1188ab60 100644
 --- a/runner/tests/gpu2d_window_test.cpp
 +++ b/runner/tests/gpu2d_window_test.cpp
 @@ -16,6 +16,7 @@ namespace {
@@ -766,11 +809,11 @@ index fe767258e6c72f3635ba323709988609f27d6f6e..de3712badfcd659cccf756a1b3ccf810
              nds_gpu2d_render_scanline(0);
              if (change_vram) {
 -                nds_gpu2d_note_dungeon_vram_change(bg_vram.data());
-+                nds_gpu2d_note_vram_change(bg_vram.data());
++                nds_gpu2d_note_vram_change(bg_vram.data(), NDS_GPU2D_ENGINE_A_TILES);
                  bg_vram[96] = 0x22u; // outside the native view
              } else {
                  g_unit[0].bgcnt[3] ^= 1u;
-@@ -900,6 +901,79 @@ bool test_dungeon_camera_midpoint() {
+@@ -900,6 +901,87 @@ bool test_dungeon_camera_midpoint() {
      return true;
  }
  
@@ -826,7 +869,7 @@ index fe767258e6c72f3635ba323709988609f27d6f6e..de3712badfcd659cccf756a1b3ccf810
 +            (left && real[left - 1] != to_rgb32(blue))) return false;
 +
 +        // VBlank writes affect the next real frame, not the captured one.
-+        nds_gpu2d_note_vram_change(bg_vram.data());
++        nds_gpu2d_note_vram_change(bg_vram.data(), NDS_GPU2D_ENGINE_A_TILES);
 +        bg_vram[32] = 0x22;
 +        g_bg_ext[0x2003] = 0;
 +        const auto* pixels = nds_gpu2d_ground_camera_frame(0, width, layers, &offsets);
@@ -838,19 +881,27 @@ index fe767258e6c72f3635ba323709988609f27d6f6e..de3712badfcd659cccf756a1b3ccf810
 +        bg_vram[32] = 0x21;
 +    }
 +
-+    nds_gpu2d_start_frame();
-+    nds_gpu2d_render_scanline(0);
-+    nds_gpu2d_note_vram_change(bg_vram.data());
-+    for (int line = 1; line < 192; ++line) nds_gpu2d_render_scanline(line);
-+    nds_gpu2d_finish_frame();
++    const auto raster_survives = [&](const uint8_t* block, uint8_t usage) {
++        nds_gpu2d_start_frame();
++        nds_gpu2d_render_scanline(0);
++        nds_gpu2d_note_vram_change(block, usage);
++        for (int line = 1; line < 192; ++line) nds_gpu2d_render_scanline(line);
++        nds_gpu2d_finish_frame();
++        return nds_gpu2d_ground_raster_matches(0, layers);
++    };
++    const bool filtered =
++        raster_survives(bg_vram.data(), 0) &&
++        !raster_survives(bg_vram.data(), NDS_GPU2D_ENGINE_A_TILES) &&
++        !raster_survives(g_bg_ext.data(), NDS_GPU2D_ENGINE_A_BG_EXT) &&
++        !raster_survives(nullptr, 0);
 +    nds_gpu2d_capture_ground_raster(false);
-+    return !nds_gpu2d_ground_raster_matches(0, layers);
++    return filtered;
 +}
 +
  bool test_adaptive_window_x() {
      // HUD-sourced columns keep their native coordinate; margins clamp to the
      // nearest native edge column instead of wrapping through uint8_t.
-@@ -1151,10 +1225,17 @@ bool test_adaptive_helpers_match_serial() {
+@@ -1151,10 +1233,17 @@ bool test_adaptive_helpers_match_serial() {
  uint16_t nds_powercontrol9() { return g_powercontrol; }
  const uint8_t* nds_vram_renderer_palette(int) { return g_palette.data(); }
  const uint8_t* nds_vram_renderer_oam(int) { return g_oam.data(); }
@@ -869,7 +920,7 @@ index fe767258e6c72f3635ba323709988609f27d6f6e..de3712badfcd659cccf756a1b3ccf810
  uint32_t nds_vram_read_obj_extpal(int, uint32_t, uint32_t) { return 0; }
  bool nds_vram_lcdc_mapped(unsigned) { return g_lcdc_mapped; }
  uint8_t* nds_vram_bank_data(unsigned) { return g_capture_bank.data(); }
-@@ -1243,6 +1324,7 @@ int main() {
+@@ -1243,6 +1332,7 @@ int main() {
      if (!test_adaptive_affine_tiles()) return 21;
      if (!test_bottom_dungeon_margins()) return 22;
      if (!test_dungeon_camera_midpoint()) return 23;
