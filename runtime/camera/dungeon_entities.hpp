@@ -14,7 +14,7 @@ using DungeonObjectOffsets = std::array<std::array<int8_t, 2>, 128>;
 // fragments. Only the serial Sky presentation path enables this observer.
 class DungeonEntityRaster {
 public:
-    void BeginFrame(GuestMemoryView mem, pmdsky::Region region, uint64_t dungeon_identity);
+    void BeginFrame(GuestMemoryView mem, pmdsky::Region region, uint64_t identity, bool ground = false);
     void ObserveCall(uint32_t target, uint32_t return_pc, uint32_t sp, uint32_t arg);
     void ObserveReturn(uint32_t pc, uint32_t sp);
     void LatchOam(const uint8_t* oam);
@@ -57,7 +57,8 @@ private:
         bool valid = false;
     };
 
-    [[nodiscard]] bool SameFloor() const;
+    [[nodiscard]] bool SameScene() const;
+    [[nodiscard]] Owner ReadGroundOwner(uint32_t animation) const;
     [[nodiscard]] uint32_t MainOamInfo() const;
     [[nodiscard]] int ObjectCount(uint32_t info) const;
     void GroupObjects(uint32_t info);
@@ -67,6 +68,7 @@ private:
     const pmdsky::SymbolAddresses* symbols_ = nullptr;
     pmdsky::Region region_ = pmdsky::Region::NA;
     uint64_t identity_ = 0;
+    bool ground_ = false;
     uint64_t group_sequence_ = 0;
     uint64_t last_evaluated_sequence_ = 0;
     uint32_t entity_ = 0;
