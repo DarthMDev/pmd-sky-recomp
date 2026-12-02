@@ -607,6 +607,7 @@ GroundBackground DungeonCameraHook::ClassifyGroundBackground(
 
     bool all_cameras_wide = true;
     bool all_cameras_fit = true;
+    bool all_cameras_scroll = true;
     for (int idx = 0; idx < cam_count; ++idx) {
         const uint32_t mr_addr =
             ground_bg_addr + layout::ground::kGroundBgMapRenderOffset +
@@ -672,10 +673,13 @@ GroundBackground DungeonCameraHook::ClassifyGroundBackground(
         }
         const bool wide = last_col - first_col >= kVanillaColumns;
         all_cameras_wide &= wide;
-        all_cameras_fit &= !wide && last_row - first_row < kVanillaRows;
+        const bool fits = !wide && last_row - first_row < kVanillaRows;
+        all_cameras_fit &= fits;
+        all_cameras_scroll &= !fits;
     }
 
     if (all_cameras_wide) return GroundBackground::WideMap;
+    if (all_cameras_scroll) return GroundBackground::TallMap;
     return all_cameras_fit ? GroundBackground::StaticPicture : GroundBackground::Unknown;
 }
 
@@ -689,6 +693,102 @@ GroundBackground DungeonCameraHook::ReadGroundBackground(GuestMemoryView mem) co
         return GroundBackground::Unknown;
     }
     return ClassifyGroundBackground(mem, ground_bg);
+}
+
+bool GroundLayer::SameSource(const GroundLayer& other) const noexcept {
+    return map == other.map && chunks == other.chunks && tiles == other.tiles &&
+           layer == other.layer;
+}
+
+bool GroundCameraFrame::SameScene(const GroundCameraFrame& other) const noexcept {
+    if (identity != other.identity || screen != other.screen || background != other.background)
+        return false;
+    for (size_t bg = 0; bg < layers.size(); ++bg) {
+        if (!layers[bg].SameSource(other.layers[bg])) return false;
+    }
+    return true;
+}
+
+GroundCameraFrame DungeonCameraHook::ReadGroundCameraFrame(GuestMemoryView mem) const noexcept {
+    using namespace layout::ground;
+    GroundCameraFrame frame{};
+    if (mem.resolve_dungeon_ptr(region_)) return frame;
+    const auto& symbols = pmdsky::Get(region_);
+    const uint32_t ground = mem.read_or<uint32_t>(symbols.GROUND_STATE_MAP);
+    if (!mem.in_range(ground, kGroundBgSize) ||
+        mem.read_or<uint8_t>(ground + kGroundBgScreenOffset) != 0)
+        return frame;
+    const int id = mem.read_or<int16_t>(ground + kGroundBgBackgroundIdOffset);
+    if (id < 0) return frame;
+    frame.identity = (uint64_t{ground} << 16) | static_cast<uint16_t>(id);
+    frame.background = ClassifyGroundBackground(mem, ground);
+    if (!frame.Scrolls()) return frame;
+
+    // overlay11's tilemap table pointer sits immediately before GROUND_STATE_MAP.
+    const uint32_t table = mem.read_or<uint32_t>(symbols.GROUND_STATE_MAP - 4);
+    constexpr uint32_t kTilemapSize = 0x1C;
+    if (!mem.in_range(table, 2 * kTilemapSize)) return frame;
+    const int first = mem.read_or<int16_t>(ground + kGroundBgFirstTilemapOffset);
+    const int layers = mem.read_or<int16_t>(ground + kGroundBgLayerCountOffset);
+    if (first < 0 || layers < 1 || first + layers > 2) return frame;
+    std::array<GroundLayer, 4> sources{};
+    const int cameras = mem.read_or<int32_t>(ground + kGroundBgCameraCountOffset);
+    for (int i = 0; i < cameras; ++i) {
+        const uint32_t map = ground + kGroundBgMapRenderOffset + i * kMapRenderSize;
+        const int start = mem.read_or<int16_t>(map + kMapRenderFirstTilemapOffset);
+        const int count = mem.read_or<int16_t>(map + kMapRenderNumBgsOffset);
+        if (start < 0 || start + count > layers) return frame;
+        for (int layer = 0; layer < count; ++layer) {
+            const uint32_t tilemap = table + (first + start + layer) * kTilemapSize;
+            const uint32_t scroll_register = mem.read_or<uint32_t>(tilemap + 0x0C);
+            if (mem.read_or<uint8_t>(tilemap) != 1 ||
+                scroll_register < 0x04000010 || scroll_register > 0x0400001C ||
+                (scroll_register & 3u))
+                return frame;
+            const auto bg = (scroll_register - 0x04000010) / 4;
+            if (sources[bg].map) return frame;
+            GroundLayer source{map,
+                mem.read_or<uint32_t>(map + kMapRenderChunkMapPtrOffset + layer * 4),
+                mem.read_or<uint32_t>(map + kMapRenderChunkTilesPtrOffset + layer * 4), layer,
+                mem.read_or<int32_t>(map + kMapRenderCameraOffset),
+                mem.read_or<int32_t>(map + kMapRenderCameraOffset + 4),
+                mem.read_or<int32_t>(map + kMapRenderScrollOffset),
+                mem.read_or<int32_t>(map + kMapRenderScrollOffset + 4)};
+            constexpr int kMaxMapPixels = kChunkMapStride * kChunkTileSize * 8;
+            if (source.x < 0 || source.x > kMaxMapPixels ||
+                source.y < 0 || source.y > kMaxMapPixels ||
+                source.scroll_x < 0 || source.scroll_x >= 512 ||
+                source.scroll_y < 0 || source.scroll_y >= 256 ||
+                ((source.x ^ source.scroll_x) & 7) || ((source.y ^ source.scroll_y) & 7) ||
+                mem.read_or<int32_t>(tilemap + 4) != source.scroll_x ||
+                mem.read_or<int32_t>(tilemap + 8) != source.scroll_y)
+                return frame;
+            sources[bg] = source;
+        }
+    }
+    frame.layers = sources;
+    return frame;
+}
+
+void DungeonCameraHook::ReadGroundMarginMap(GuestMemoryView mem, const GroundLayer& layer,
+                                            int width, DungeonMarginMap& map) noexcept {
+    if (width < gpu2d::kVanillaWidth || width > gpu2d::kMaxWidescreenWidth) return;
+    map.scroll_x = layer.scroll_x;
+    map.scroll_y = layer.scroll_y;
+    const int left = (width - 256) / 2;
+    constexpr int kTapReach = 12;
+    const int x0 = (layer.scroll_x - left - kTapReach) >> 3;
+    const int x1 = (layer.scroll_x - left + width - 1 + kTapReach) >> 3;
+    const int y0 = (layer.scroll_y - kTapReach) >> 3;
+    const int y1 = (layer.scroll_y + 191 + kTapReach) >> 3;
+    const int world_dx = (layer.x - layer.scroll_x) / 8;
+    const int world_dy = (layer.y - layer.scroll_y) / 8;
+    for (int y = y0; y <= y1; ++y) {
+        for (int x = x0; x <= x1; ++x) {
+            map.entries[(y & 31) * 64 + (x & 63)] =
+                SampleGroundMapTileEntry(mem, layer.map, layer.layer, x + world_dx, y + world_dy);
+        }
+    }
 }
 
 /// Computes the widescreen margin shift for an off-screen waiting or walking cutscene `live_actor`.

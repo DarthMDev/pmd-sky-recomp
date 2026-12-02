@@ -26,21 +26,59 @@ constexpr int32_t kMonsterType = 1;
 DungeonEntityRaster dungeon_entity_raster;
 
 void DungeonEntityRaster::BeginFrame(GuestMemoryView mem, pmdsky::Region region,
-                                     uint64_t dungeon_identity) {
-    if (identity_ != dungeon_identity || region_ != region)
+                                     uint64_t identity, bool ground) {
+    if (identity_ != identity || region_ != region || ground_ != ground)
         *this = {};
     mem_ = mem;
     region_ = region;
     symbols_ = &pmdsky::Get(region);
-    identity_ = dungeon_identity;
+    identity_ = identity;
+    ground_ = ground;
     pending_.valid = false;
 }
 
-bool DungeonEntityRaster::SameFloor() const {
+bool DungeonEntityRaster::SameScene() const {
     const uint32_t dungeon = mem_.resolve_dungeon_ptr(region_);
+    if (ground_) {
+        const uint32_t ground = mem_.read_or<uint32_t>(symbols_->GROUND_STATE_MAP);
+        return !dungeon && ground && ground == identity_ >> 16 &&
+               mem_.read_or<uint16_t>(ground + layout::ground::kGroundBgBackgroundIdOffset) ==
+                   static_cast<uint16_t>(identity_);
+    }
     return dungeon != 0 && dungeon == identity_ >> 16 &&
            mem_.read_or<uint16_t>(dungeon + layout::dungeon::kFloorPairOffset) ==
                static_cast<uint16_t>(identity_);
+}
+
+DungeonEntityRaster::Owner DungeonEntityRaster::ReadGroundOwner(uint32_t animation) const {
+    using namespace layout::ground;
+    // Each live entity ends in struct animation, whose control starts 12 bytes in.
+    constexpr uint32_t kAnimationControlFromEnd = 196 - 12;
+    constexpr uint32_t kAnimationPosition = 0x1C;
+    struct List {
+        uint32_t pointer, stride, count, enabled;
+    };
+    constexpr List lists[] = {
+        {kGroundActorsPtrOffset, kLiveActorSize, kMaxLiveActors, kLiveActorEnabledOffset},
+        {kGroundObjectsPtrOffset, kLiveObjectSize, kMaxLiveObjects, kLiveObjectEnabledOffset},
+        {kGroundPerformersPtrOffset, kLivePerformerSize, kMaxLivePerformers, kLivePerformerEnabledOffset},
+    };
+    for (const auto& list : lists) {
+        const uint32_t first = mem_.read_or<uint32_t>(symbols_->GROUND_STATE_PTRS + list.pointer);
+        if (!mem_.in_range(first, list.stride * list.count)) continue;
+        const uint32_t control = first + list.stride - kAnimationControlFromEnd;
+        if (animation < control || (animation - control) % list.stride ||
+            (animation - control) / list.stride >= list.count)
+            continue;
+        const uint32_t entity = animation + kAnimationControlFromEnd - list.stride;
+        if (!mem_.read_or<uint8_t>(entity + list.enabled)) return {};
+        // The submitted position already includes camera and height, and is
+        // observed at draw time instead of coming from a later logic tick.
+        return {entity, mem_.read_or<uint16_t>(entity + list.enabled - 2), false,
+            mem_.read_or<int16_t>(animation + kAnimationPosition) * 256,
+            mem_.read_or<int16_t>(animation + kAnimationPosition + 2) * 256, 0};
+    }
+    return {};
 }
 
 uint32_t DungeonEntityRaster::MainOamInfo() const {
@@ -61,12 +99,21 @@ int DungeonEntityRaster::ObjectCount(uint32_t info) const {
 void DungeonEntityRaster::ObserveCall(uint32_t target, uint32_t return_pc,
                                       uint32_t sp, uint32_t arg) {
     const auto& sym = *symbols_;
+    if (ground_ && target == sym.DisplayAndSwitchAnimationControlCurrentFrame) {
+        if (!SameScene() || submission_.return_pc) return;
+        const Owner owner = ReadGroundOwner(arg);
+        if (!owner.entity) return;
+        const int count = ObjectCount(MainOamInfo());
+        if (count >= 0) submission_ = {return_pc, sp, count, owner};
+        return;
+    }
+    if (ground_ && (target == sym.DisplayMonster || target == sym.DisplayMonsterShadow)) return;
     if (target == sym.DisplayMonster) {
         entity_ = 0;
         submission_ = {};
         const uint32_t first = static_cast<uint32_t>(identity_ >> 16) +
             layout::dungeon::kEntityTableOffset + layout::entity_table::kEntitiesArrayOffset;
-        if (!SameFloor() || arg < first || (arg - first) % layout::entity::kSize ||
+        if (!SameScene() || arg < first || (arg - first) % layout::entity::kSize ||
             (arg - first) / layout::entity::kSize >= layout::entity_table::kMaxEntities ||
             mem_.read_or<int32_t>(arg + layout::entity::kTypeOffset) != kMonsterType)
             return;
@@ -77,7 +124,7 @@ void DungeonEntityRaster::ObserveCall(uint32_t target, uint32_t return_pc,
     }
 
     if (target == sym.DisplayAndSwitchAnimationControlCurrentFrame || target == sym.DisplayMonsterShadow) {
-        if (!entity_ || submission_.return_pc || !SameFloor()) return;
+        if (!entity_ || submission_.return_pc || !SameScene()) return;
         const bool shadow = target == sym.DisplayMonsterShadow;
         if (!shadow && arg != entity_ + layout::entity::kGraphicalParamsOffset) return;
         const int count = ObjectCount(MainOamInfo());
@@ -110,7 +157,7 @@ void DungeonEntityRaster::ObserveCall(uint32_t target, uint32_t return_pc,
         submission_ = {};
     } else if (mem_.read_or<uint8_t>(arg + kShouldCopyOffset)) {
         copied_ = grouped_;
-        if (!SameFloor()) copied_.valid = false;
+        if (!SameScene()) copied_.valid = false;
     }
 }
 
@@ -133,7 +180,7 @@ void DungeonEntityRaster::GroupObjects(uint32_t info) {
     const int count = ObjectCount(info);
     const uint32_t group_heads = mem_.read_or<uint32_t>(info + kGroupHeadsOffset);
     const uint32_t objects = mem_.read_or<uint32_t>(info + kUngroupedOffset);
-    if (count <= 0 || !SameFloor() || mem_.read_or<uint32_t>(info + 4) != kGroupCount ||
+    if (count <= 0 || !SameScene() || mem_.read_or<uint32_t>(info + 4) != kGroupCount ||
         !mem_.in_range(group_heads, kGroupCount * 2) || !mem_.in_range(objects, count * kObjectSize))
         return;
 
@@ -181,7 +228,7 @@ void DungeonEntityRaster::LatchOam(const uint8_t* oam) {
     // It cannot be paired with the camera from a later raster.
     if (!Enabled() || copied_.sequence == last_evaluated_sequence_) return;
     last_evaluated_sequence_ = copied_.sequence;
-    if (SameFloor() && MatchesOam(copied_, oam))
+    if (SameScene() && MatchesOam(copied_, oam))
         pending_ = copied_;
 }
 
@@ -196,6 +243,10 @@ bool DungeonEntityRaster::MidpointOffsets(int16_t camera_dx_q8, int16_t camera_d
     offsets = {};
     if (!previous_.valid || !current_.valid) return false;
 
+    if (ground_) {
+        camera_dx_q8 = 0;
+        camera_dy_q8 = 0;
+    }
     bool moved = false;
     for (size_t i = 0; i < kSceneObjects; ++i) {
         const auto& curr = current_.owners[i];

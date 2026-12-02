@@ -343,6 +343,47 @@ void TestDungeonEntityOamOwnership() {
     assert(!raster.MidpointOffsets(0, 0, offsets));
     frame(109, 0, 11, true, false, true, 0x0103);
     assert(raster.MidpointOffsets(0, 0, offsets));
+
+    using namespace layout::ground;
+    constexpr uint32_t kGround = 0x021A0000;
+    constexpr uint32_t kActors = 0x021A1000;
+    constexpr uint32_t kActorAnimation = kActors + kLiveActorSize - (196 - 12);
+    put(symbols.DUNGEON_PTR_MASTER, uint32_t{0});
+    put(symbols.GROUND_STATE_MAP, kGround);
+    put(symbols.GROUND_STATE_PTRS + kGroundActorsPtrOffset, kActors);
+    put(kActors + kLiveActorEnabledOffset, uint8_t{1});
+    put(kActors + kLiveActorKindOffset, uint16_t{6});
+    const auto ground_frame = [&](int16_t screen_x, bool belongs_to_actor) {
+        raster.BeginFrame(GuestMemoryView(ram.data(), ram.size()), pmdsky::Region::NA,
+                          uint64_t{kGround} << 16, true);
+        put(kActorAnimation + 0x1C, screen_x);
+        put(info + 8, int32_t{0});
+        raster.ObserveCall(symbols.DisplayAndSwitchAnimationControlCurrentFrame, 0x300, 0x1000,
+                           belongs_to_actor ? kActorAnimation : kActorAnimation + 4);
+        put(info + 8, int32_t{1});
+        raster.ObserveReturn(0x300, 0x1000);
+        for (uint32_t group = 0; group < 320; ++group) put(heads + group * 2, int16_t{-1});
+        put(heads, int16_t{0});
+        for (size_t i = 0; i < 112; ++i) {
+            oam[i * 8] = 0;
+            oam[i * 8 + 1] = i == 0 ? 0 : 2;
+        }
+        put(ungrouped, uint16_t{0});
+        put(ungrouped + 2, static_cast<uint16_t>(screen_x));
+        oam[2] = static_cast<uint8_t>(screen_x);
+        raster.ObserveCall(symbols.GroupOamAttributesWrapper, 0, 0, control);
+        raster.ObserveCall(symbols.CopyAttributesToOam, 0, 0, info);
+        raster.LatchOam(oam.data());
+        raster.FinishFrame(true);
+    };
+    ground_frame(45, true);
+    assert(!raster.MidpointOffsets(0, 0, offsets));
+    ground_frame(44, true);
+    assert(raster.MidpointOffsets(128, 0, offsets));
+    assert((offsets[0] == std::array<int8_t, 2>{1, 0}));
+    ground_frame(43, false);
+    assert(!raster.MidpointOffsets(0, 0, offsets));
+
 }
 
 /// Verifies high-refresh-rate sub-pixel interpolation without mutating guest RAM.
@@ -998,7 +1039,37 @@ void TestStaticGroundPictureCentering() {
 
     WriteGuest<uint16_t>(ram, kTiles + 2 * kChunkBytes + 4, 1);
     assert(camera_hook.ReadGroundBackground(mem) == GroundBackground::WideMap);
+    // Ground Mode scrolls a circular hardware tile buffer. Camera motion
+    // uses the world coordinate even when the scroll register wraps.
+    constexpr uint32_t kTilemaps = 0x021B0000u;
+    WriteGuest<uint32_t>(ram, pmdsky::EU.GROUND_STATE_MAP - 4, kTilemaps);
+    WriteGuest<int16_t>(ram, kGround + kGroundBgLayerCountOffset, 1);
+    WriteGuest<uint8_t>(ram, kTilemaps, 1);
+    WriteGuest<uint32_t>(ram, kTilemaps + 0xC, 0x0400001C);
+    WriteGuest<int32_t>(ram, kMap + kMapRenderCameraOffset, 120);
+    WriteGuest<int32_t>(ram, kMap + kMapRenderScrollOffset, 16);
+    WriteGuest<int32_t>(ram, kTilemaps + 4, 16);
+    const auto previous = camera_hook.ReadGroundCameraFrame(mem);
+    assert(previous.layers[3].map == kMap && previous.layers[3].x == 120);
+    WriteGuest<int32_t>(ram, kMap + kMapRenderCameraOffset, 119);
+    WriteGuest<int32_t>(ram, kMap + kMapRenderScrollOffset, 39);
+    WriteGuest<int32_t>(ram, kTilemaps + 4, 39);
+    const auto current = camera_hook.ReadGroundCameraFrame(mem);
+    assert(previous.SameScene(current) && previous.layers[3].x - current.layers[3].x == 1);
+    camera::DungeonMarginMap margin{};
+    camera_hook.ReadGroundMarginMap(mem, current.layers[3], 448, margin);
+    assert(margin.entries[22] == 1); // hardware column 22 -> world column 32
+    WriteGuest<int16_t>(ram, kGround + kGroundBgBackgroundIdOffset, 1);
+    assert(!camera_hook.ReadGroundCameraFrame(mem).SameScene(current));
+    WriteGuest<int32_t>(ram, kTilemaps + 4, 40); // queued/latched scroll mismatch
+    assert(camera_hook.ReadGroundCameraFrame(mem).layers[3].map == 0);
+
     WriteGuest<uint16_t>(ram, kTiles + 2 * kChunkBytes + 4, 0);
+    assert(camera_hook.ReadGroundBackground(mem) == GroundBackground::StaticPicture);
+    assert(!camera_hook.ReadGroundCameraFrame(mem).Scrolls());
+    WriteGuest<int32_t>(ram, kMap + kMapRenderHeightChunksOffset, 9);
+    WriteGuest<uint16_t>(ram, kChunks + 8 * kChunkMapStride * 2, 1);
+    assert(camera_hook.ReadGroundBackground(mem) == GroundBackground::TallMap);
     WriteGuest<uint8_t>(ram, kGround + kGroundBgScreenOffset, 1);
     assert(camera_hook.ReadGroundBackground(mem) == GroundBackground::Unknown);
     WriteGuest<uint8_t>(ram, kGround + kGroundBgScreenOffset, 0);

@@ -141,6 +141,8 @@ inline constexpr uint32_t kGroundBgCameraCountOffset = 0x1FCu;    // int32_t
 inline constexpr uint32_t kGroundBgCameraPixelPosOffset = 0x200u; // struct pixel_position[2] (each 8 bytes: int32_t x, y in 24.8 fixed-point)
 inline constexpr uint32_t kGroundBgMapRenderOffset = 0x210u;      // struct map_render[2] (each 0x54 bytes)
 inline constexpr uint32_t kGroundBgScreenOffset = 0x2BCu;          // uint8_t (0 = engine A)
+inline constexpr uint32_t kGroundBgFirstTilemapOffset = 0x2BEu;   // int16_t
+inline constexpr uint32_t kGroundBgLayerCountOffset = 0x2C0u;     // int16_t
 inline constexpr uint32_t kMapRenderSize = 0x54u;
 
 // struct map_render (size: 0x54 = 84 bytes, embedded in ground_bg at +0x210)
@@ -153,6 +155,7 @@ inline constexpr uint32_t kMapRenderHeightChunksOffset = 0x0Cu;    // int32_t
 inline constexpr uint32_t kMapRenderChunkTilesPtrOffset = 0x1Cu;   // uint32_t[2]
 inline constexpr uint32_t kMapRenderChunkMapPtrOffset = 0x24u;     // uint32_t[2]
 inline constexpr uint32_t kMapRenderCameraOffset = 0x34u;          // int32_t x, y
+inline constexpr uint32_t kMapRenderScrollOffset = 0x4Cu;           // int32_t x, y in the streamed buffer
 inline constexpr int16_t kMapRenderChunks3x3 = 1;
 inline constexpr int kChunkTileSize = 3;
 inline constexpr int kChunkMapStride = 64;

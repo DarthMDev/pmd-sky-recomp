@@ -98,7 +98,32 @@ struct OffScreenActorAdjustment {
 enum class GroundBackground {
     Unknown,
     StaticPicture,
+    TallMap,
     WideMap,
+};
+
+struct GroundLayer {
+    uint32_t map = 0;
+    uint32_t chunks = 0;
+    uint32_t tiles = 0;
+    int layer = 0;
+    int x = 0, y = 0;
+    int scroll_x = 0, scroll_y = 0;
+
+    [[nodiscard]] bool SameSource(const GroundLayer& other) const noexcept;
+};
+
+struct GroundCameraFrame {
+    uint64_t identity = 0;
+    GroundBackground background = GroundBackground::Unknown;
+    std::array<GroundLayer, 4> layers{}; // Indexed by hardware BG.
+    int screen = -1;
+
+    [[nodiscard]] bool Scrolls() const noexcept {
+        return background == GroundBackground::WideMap || background == GroundBackground::TallMap;
+    }
+
+    [[nodiscard]] bool SameScene(const GroundCameraFrame& other) const noexcept;
 };
 
 /// Hook for `overlay29` camera, widescreen tile-column streaming, and `IsPositionVisibleAndOnScreen`
@@ -203,7 +228,10 @@ public:
         GuestMemoryView mem,
         uint32_t ground_bg_addr) const noexcept;
 
-    /// Classifies the active Ground Mode background on the widescreen-capable main engine.
+    [[nodiscard]] GroundCameraFrame ReadGroundCameraFrame(GuestMemoryView mem) const noexcept;
+    static void ReadGroundMarginMap(GuestMemoryView mem, const GroundLayer& layer, int width,
+                                    DungeonMarginMap& map) noexcept;
+    /// Classifies the active Ground Mode background on the main engine.
     [[nodiscard]] GroundBackground ReadGroundBackground(GuestMemoryView mem) const noexcept;
 
     /// Computes the widescreen margin shift for an off-screen waiting or walking cutscene `live_actor`

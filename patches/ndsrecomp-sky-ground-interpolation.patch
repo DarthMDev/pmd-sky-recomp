@@ -1,0 +1,944 @@
+diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
+index 848cc2f39537b1bf79fed62978094fb00f046981..a636a450689e162223286c617c55166c56fb8082 100644
+--- a/runner/src/frontend.cpp
++++ b/runner/src/frontend.cpp
+@@ -3191,12 +3191,16 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+     uint64_t shown_frames = 0;
+     uint64_t synthetic_presents = 0;
+     uint64_t dungeon_camera_presents = 0;
++    uint64_t ground_midpoint_presents = 0;
+     uint64_t dungeon_entity_presents = 0;
+     auto& entity_raster = skyrecomp::camera::dungeon_entity_raster;
+     FrameBlendCache blend_cache{};
+     skyrecomp::camera::SubpixelInterpolator camera_interpolator(hud_region);
+     int previous_game_screen = -1;
+     uint64_t previous_dungeon_identity = 0;
++    skyrecomp::camera::GroundCameraFrame previous_ground{};
++    bool previous_ground_raster = false;
++    std::array<skyrecomp::camera::DungeonMarginMap, 4> ground_maps{};
+     std::vector<uint32_t> present_overlay_surface;
+     uint64_t fps_frames = 0;
+     uint64_t fps_synthetic_start = 0;
+@@ -3445,6 +3449,8 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+             audio_pace_floor = kAudioQueueFrames;
+             audio_presentation_epoch = current_audio_epoch;
+             camera_interpolator.Reset();
++            previous_ground = {};
++            previous_ground_raster = false;
+             entity_raster = {};
+             blend_cache.valid = false;
+         }
+@@ -3774,6 +3780,8 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+                         }
+                         blend_cache.valid = false;
+                         camera_interpolator.Reset();
++                        previous_ground = {};
++                        previous_ground_raster = false;
+                         entity_raster = {};
+                         // A load re-primes the machine, so it also opens a new
+                         // digest epoch: it is the only alignment point two
+@@ -4529,22 +4537,31 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+         // Never start another guest transaction after SDL_QUIT/window close.
+         if (!running) break;
+         set_sky_culling_width(nds_gpu3d_output_width());
+-        const auto background_before_frame = ground_background();
+-        const bool dungeon_camera_enabled = pmd_sky_rom && !cpu_handoff &&
++        const bool sky_midpoints_enabled = pmd_sky_rom && !cpu_handoff &&
+             interpolation_active && !turbo_active &&
+             sky_state.refresh_rate == skyrecomp::camera::RefreshRateMode::ProMotion_120Hz;
+-        if (!dungeon_camera_enabled && camera_interpolator.CurrentTick().tick_index != 0)
++        if (!sky_midpoints_enabled && camera_interpolator.CurrentTick().tick_index != 0)
+             camera_interpolator.Reset();
++        using skyrecomp::camera::GroundBackground;
++        const auto mem_before = sky_memory();
++        auto ground_before = sky_midpoints_enabled ? camera_hook.ReadGroundCameraFrame(mem_before)
++                                                    : skyrecomp::camera::GroundCameraFrame{};
++        if (ground_before.identity)
++            ground_before.screen = (nds_powercontrol9() & 0x8000u) ? 0 : 1;
++        const auto background_before_frame = sky_midpoints_enabled ? ground_before.background
++                                                                   : ground_background();
++        const bool capture_ground = ground_before.Scrolls();
+         uint64_t dungeon_before_raster = 0;
+         bool valid_dungeon_raster = false;
+-        if (dungeon_camera_enabled) {
+-            const auto mem = sky_memory();
+-            dungeon_before_raster = dungeon_identity(mem, mem.resolve_dungeon_ptr(hud_region));
+-            entity_raster.BeginFrame(mem, hud_region, dungeon_before_raster);
++        if (sky_midpoints_enabled) {
++            dungeon_before_raster = dungeon_identity(mem_before, mem_before.resolve_dungeon_ptr(hud_region));
++            entity_raster.BeginFrame(mem_before, hud_region,
++                capture_ground ? ground_before.identity : dungeon_before_raster, capture_ground);
+         } else if (entity_raster.Enabled()) {
+             entity_raster = {};
+         }
+         nds_gpu2d_capture_dungeon_raster(dungeon_before_raster != 0);
++        nds_gpu2d_capture_ground_raster(capture_ground);
+         const uint64_t phase0 = SDL_GetPerformanceCounter();
+         uint64_t latency_cycles_emu = latency_trace ? nds_frontend_latency::cycles() : 0;
+         uint64_t worker_emu_begin=phase0, worker_emu_end=phase0;
+@@ -4686,6 +4703,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+         int sky_game_screen = 0;
+         bool sky_dungeon = false;
+         uint64_t current_dungeon_identity = 0;
++        skyrecomp::camera::GroundCameraFrame current_ground{};
++        std::array<NdsGpu2dGroundLayer, 4> ground_layers{};
++        bool valid_ground_raster = false;
++        bool ground_cut = false;
++        bool ground_camera_moved = false;
+         skyrecomp::camera::DungeonCameraPosition raster_camera{};
+ #if defined(NDS_HAVE_COMPUTE_RENDERER)
+         if (cpu_handoff) {
+@@ -4710,7 +4732,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+                 const uint32_t dungeon = mem.resolve_dungeon_ptr(hud_region);
+                 sky_dungeon = dungeon != 0;
+                 current_dungeon_identity = dungeon_identity(mem, dungeon);
+-                if (dungeon_camera_enabled) {
++                if (sky_midpoints_enabled) {
+                     uint16_t scroll_x = 0, scroll_y = 0;
+                     // This is the serial path. Check the floor on both sides
+                     // of the raster before pairing its scroll with guest RAM.
+@@ -4724,9 +4746,40 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+                     }
+                 }
+                 const int width = nds_gpu3d_output_width();
++                if (sky_midpoints_enabled && !sky_dungeon) {
++                    current_ground = camera_hook.ReadGroundCameraFrame(mem);
++                    if (current_ground.identity) current_ground.screen = sky_game_screen;
++                    ground_cut = !ground_before.SameScene(current_ground) ||
++                                 !previous_ground.SameScene(current_ground);
++                    if (capture_ground && ground_before.SameScene(current_ground)) {
++                        for (size_t bg = 0; bg < ground_layers.size(); ++bg) {
++                            const auto& layer = current_ground.layers[bg];
++                            if (!layer.map) continue;
++                            ground_layers[bg].map = {ground_maps[bg].entries.data(),
++                                                     layer.scroll_x, layer.scroll_y};
++                            if (!ground_cut) {
++                                const auto& prev = previous_ground.layers[bg];
++                                const int dx = prev.x - layer.x;
++                                const int dy = prev.y - layer.y;
++                                if (std::abs(dx) > 24 || std::abs(dy) > 24) {
++                                    ground_cut = true;
++                                } else {
++                                    ground_camera_moved |= dx || dy;
++                                }
++                            }
++                        }
++                        valid_ground_raster = nds_gpu2d_ground_raster_matches(sky_game_screen, ground_layers);
++                        if (valid_ground_raster) {
++                            for (size_t bg = 0; bg < ground_layers.size(); ++bg) {
++                                const auto& layer = current_ground.layers[bg];
++                                if (layer.map)
++                                    camera_hook.ReadGroundMarginMap(mem, layer, width, ground_maps[bg]);
++                            }
++                        }
++                    }
++                }
+                 if (width > 256) {
+-                    using skyrecomp::camera::GroundBackground;
+-                    const auto after = ground_background();
++                    const auto after = sky_midpoints_enabled ? current_ground.background : ground_background();
+                     NdsGpu2dScene scene = NdsGpu2dScene::Unknown;
+                     NdsGpu2dDungeonMap map{};
+                     if (sky_dungeon) {
+@@ -4742,10 +4795,18 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+                                after == GroundBackground::WideMap) {
+                         scene = NdsGpu2dScene::ScrollingGroundMap;
+                     }
+-                    if (sky_game_screen == 0)
+-                        top_pixels = nds_gpu2d_adaptive_framebuffer(0, &top_width, scene, &map);
+-                    else
+-                        bottom_pixels = nds_gpu2d_adaptive_framebuffer(1, &bottom_width, scene, &map);
++                    const auto* ground_pixels = valid_ground_raster
++                        ? nds_gpu2d_ground_camera_frame(sky_game_screen, width, ground_layers, nullptr, true)
++                        : nullptr;
++                    if (valid_ground_raster && !ground_pixels) valid_ground_raster = false;
++                    auto& pixels = sky_game_screen == 0 ? top_pixels : bottom_pixels;
++                    auto& screen_width = sky_game_screen == 0 ? top_width : bottom_width;
++                    if (ground_pixels) {
++                        pixels = ground_pixels;
++                        screen_width = static_cast<uint16_t>(width);
++                    } else {
++                        pixels = nds_gpu2d_adaptive_framebuffer(sky_game_screen, &screen_width, scene, &map);
++                    }
+                 }
+             } else {
+                 if (((options.adaptive_screens & NDS_ADAPTIVE_TOP) || native_hd) && !direct_present)
+@@ -4945,15 +5006,18 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+                 set_render_logical_size(presentation.renderers[0], layout_w, kScreenHeight * 2);
+             }
+         }
++        // A cut skips the midpoint into this frame. Its validated OAM still
++        // provides history for the next frame in the same scene.
+         if (entity_raster.Enabled())
+-            entity_raster.FinishFrame(valid_dungeon_raster);
+-        const bool dungeon_transition = dungeon_camera_enabled &&
++            entity_raster.FinishFrame(valid_dungeon_raster || valid_ground_raster);
++        const bool dungeon_transition = sky_midpoints_enabled &&
+             (dungeon_before_raster != current_dungeon_identity ||
+              previous_dungeon_identity != current_dungeon_identity ||
+              (sky_dungeon && previous_game_screen != sky_game_screen));
+         // Insert at most one midpoint. Guest execution, input and audio run
+         // only on real frames, and the queued audio still gates extra work.
+-        if (!dungeon_transition && interpolation_active && blend_cache.valid && !turbo_active &&
++        if (!dungeon_transition && !ground_cut &&
++            interpolation_active && blend_cache.valid && !turbo_active &&
+             !direct_present &&
+             blend_cache.widths[0] == top_width &&
+             blend_cache.widths[1] == bottom_width && audio_started &&
+@@ -4964,7 +5028,8 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+             bool camera_cut = false;
+             bool camera_moved = false;
+             bool entities_moved = false;
+-            if (dungeon_camera_enabled && sky_dungeon && camera_interpolator.HasTwoSnapshots()) {
++            int midpoint_screen = game_screen;
++            if (sky_midpoints_enabled && sky_dungeon && camera_interpolator.HasTwoSnapshots()) {
+                 const auto camera_frame = camera_interpolator.EvaluateSubFrame(0.5f);
+                 camera_cut = camera_frame.camera_snapped;
+                 const int16_t dx = camera_frame.camera_subpixel_dx_q8;
+@@ -4988,16 +5053,35 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+                     }
+                 }
+             }
++            if (valid_ground_raster && previous_ground_raster &&
++                !fps_meter_frame && !recomp_runtime_ui_is_open(runtime_ui)) {
++                midpoint_screen = sky_game_screen;
++                for (size_t bg = 0; bg < ground_layers.size(); ++bg) {
++                    if (!ground_layers[bg].map.entries) continue;
++                    const auto& prev = previous_ground.layers[bg];
++                    const auto& curr = current_ground.layers[bg];
++                    ground_layers[bg].dx_q8 = (prev.x - curr.x) * 128;
++                    ground_layers[bg].dy_q8 = (prev.y - curr.y) * 128;
++                }
++                skyrecomp::camera::DungeonObjectOffsets offsets{};
++                entities_moved = entity_raster.MidpointOffsets(0, 0, offsets);
++                if (ground_camera_moved || entities_moved)
++                    camera_pixels = nds_gpu2d_ground_camera_frame(
++                        midpoint_screen, midpoint_screen == 0 ? top_width : bottom_width,
++                        ground_layers, entities_moved ? &offsets : nullptr);
++            }
+             if (camera_pixels) {
+-                midpoint[game_screen] = camera_pixels;
++                midpoint[midpoint_screen] = camera_pixels;
+                 if (cpu_weather.in_dungeon) {
+                     auto& graded = blend_cache.blended[game_screen];
+                     std::copy_n(camera_pixels, graded.size(), graded.data());
+                     weather_pipeline.ApplyPostProcessArgb8888(graded, game_width, kScreenHeight, cpu_weather);
+                     midpoint[game_screen] = graded.data();
+                 }
+-            } else if (!camera_cut) {
++            }
++            if (!camera_cut && (!camera_pixels || !sky_dungeon)) {
+                 for (int screen = 0; screen < 2; ++screen) {
++                    if (camera_pixels && screen == midpoint_screen) continue;
+                     blend_half(blend_cache.previous[screen].data(), midpoint[screen],
+                                blend_cache.blended[screen].data(),
+                                blend_cache.previous[screen].size());
+@@ -5022,11 +5106,14 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+                 phase_swap_ticks += synthetic_ticks.swap;
+                 ++synthetic_presents;
+                 if (camera_pixels && camera_moved) ++dungeon_camera_presents;
+-                if (camera_pixels && entities_moved) ++dungeon_entity_presents;
++                if (camera_pixels && sky_dungeon && entities_moved) ++dungeon_entity_presents;
++                if (camera_pixels && !sky_dungeon) ++ground_midpoint_presents;
+                 // Pump the OS queue here. The next loop still owns input sampling.
+                 SDL_PumpEvents();
+             }
+         }
++        previous_ground = current_ground;
++        previous_ground_raster = valid_ground_raster;
+         previous_game_screen = sky_game_screen;
+         previous_dungeon_identity = current_dungeon_identity;
+         const PresentationTicks presentation_ticks = present_screens(
+@@ -5413,14 +5500,15 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+             phase_swap_ticks * tick_seconds);
+         std::fprintf(stderr,
+             "[sdl] frame interpolation: mode=%s active=%u refresh=%dHz "
+-            "min_refresh=%dHz real_presents=%llu synthetic_presents=%llu dungeon_camera_presents=%llu dungeon_entity_presents=%llu\n",
++            "min_refresh=%dHz real_presents=%llu synthetic_presents=%llu dungeon_camera_presents=%llu dungeon_entity_presents=%llu ground_midpoint_presents=%llu\n",
+             nds_frame_interpolation_name(options.frame_interpolation),
+             interpolation_active ? 1u : 0u,
+             interpolation_refresh_hz, interpolation_min_refresh_hz,
+             static_cast<unsigned long long>(shown_frames),
+             static_cast<unsigned long long>(synthetic_presents),
+             static_cast<unsigned long long>(dungeon_camera_presents),
+-            static_cast<unsigned long long>(dungeon_entity_presents));
++            static_cast<unsigned long long>(dungeon_entity_presents),
++            static_cast<unsigned long long>(ground_midpoint_presents));
+         nds_profile_report(stderr);
+     }
+     const bool audio_failed = audio_queue_error ||
+diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
+index 797b3154a866a06d59c7a6bd228ababf5ad11594..fa06e4af0931426e284704a990096ab73736944f 100644
+--- a/runner/src/gpu2d.cpp
++++ b/runner/src/gpu2d.cpp
+@@ -161,8 +161,22 @@ struct DungeonRaster {
+     int lines = 0;
+ };
+ std::array<DungeonRaster, 2> g_dungeon_raster{};
+-std::array<Frame, 2> g_dungeon_weather{};
+-std::array<std::array<bool, 192>, 2> g_dungeon_weather_lines{};
++std::array<Frame, 2> g_camera_3d{};
++std::array<std::array<bool, 192>, 2> g_camera_3d_lines{};
++bool g_capture_ground_raster = false;
++struct GroundRaster {
++    Unit unit;
++    std::array<uint8_t, 0x400> palette;
++    std::array<uint8_t, 0x400> oam;
++    std::array<std::array<uint8_t, 0x4000>, 32> bg_blocks;
++    std::array<std::array<uint8_t, 0x4000>, 16> obj_blocks;
++    std::array<uint8_t, 0x8000> bg_ext_palette;
++    std::array<uint8_t, 0x2000> obj_ext_palette;
++    NdsVramRendererView view{};
++    unsigned screen = 0;
++    int lines = 0;
++};
++std::array<GroundRaster, 2> g_ground_raster{};
+ bool g_adaptive_skybox_fill = false;
+ bool g_adaptive_center_native = false;
+ uint32_t g_adaptive_center_max_polygons = 0;
+@@ -275,6 +289,22 @@ uint16_t view16(const uint8_t* view, uint32_t offset) {
+     std::memcpy(&value, view + (offset & 0x3FFu), sizeof(value));
+     return value;
+ }
++uint16_t bg_ext_color(const NdsVramRendererView& view, int engine, uint32_t addr) {
++    if (!view.bg_ext_palette)
++        return static_cast<uint16_t>(nds_vram_read_bg_extpal(engine, addr, 2));
++    uint16_t color;
++    std::memcpy(&color, view.bg_ext_palette + addr, sizeof(color));
++    return color;
++}
++
++uint16_t obj_ext_color(const NdsVramRendererView& view, int engine, uint32_t addr) {
++    if (!view.obj_ext_palette)
++        return static_cast<uint16_t>(nds_vram_read_obj_extpal(engine, addr, 2));
++    uint16_t color;
++    std::memcpy(&color, view.obj_ext_palette + addr, sizeof(color));
++    return color;
++}
++
+ uint8_t bg_view8(const NdsVramRendererView& view, int engine,
+                  uint32_t addr) {
+     const uint32_t chunk = (addr >> 14u) & (engine ? 7u : 31u);
+@@ -502,7 +532,7 @@ Pixel text_pixel(TextLine& line, int x, const uint16_t* dungeon_tiles = nullptr)
+         if (!index) return {};
+         if (u.dispcnt & 0x40000000u) {
+             const uint32_t slot = (bg<2 && (cnt&0x2000u)) ? 2u+bg : static_cast<uint32_t>(bg);
+-            color = static_cast<uint16_t>(nds_vram_read_bg_extpal(line.engine,(slot<<13)+((tile>>12)<<9)+(index<<1),2));
++            color = bg_ext_color(*line.vram, line.engine, (slot<<13)+((tile>>12)<<9)+(index<<1));
+         } else color = view16(line.palette,index<<1);
+     } else {
+         const uint8_t packed = bg_view8(*line.vram, line.engine, graphics_addr);
+@@ -623,12 +653,8 @@ void decode_text_line(const Unit& u, int engine, int bg, int y,
+                 if (!index) { out.color[x + k] = 0u; continue; }
+                 uint16_t color;
+                 if (extpal) {
+-                    color = static_cast<uint16_t>(nds_vram_read_bg_extpal(
+-                        engine,
+-                        (extpal_slot << 13) +
+-                            (static_cast<uint32_t>(tile >> 12) << 9) +
+-                            (uint32_t{index} << 1),
+-                        2));
++                    color = bg_ext_color(vram, engine, (extpal_slot << 13) +
++                        (static_cast<uint32_t>(tile >> 12) << 9) + (uint32_t{index} << 1));
+                 } else {
+                     color = view16(palette, uint32_t{index} << 1);
+                 }
+@@ -992,7 +1018,7 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
+                             const uint8_t index=static_cast<uint8_t>(rowbits>>((pxk&7)*8));
+                             if(!index)continue;
+                             uint16_t color;
+-                            if(use_extpal)color=static_cast<uint16_t>(nds_vram_read_obj_extpal(engine,extpal_base+(index<<1),2));
++                            if(use_extpal)color=obj_ext_color(vram, engine, extpal_base+(index<<1));
+                             else color=view16(palette,pal_base+(index<<1));
+                             p.color=rgb6(color);
+                             put_obj(out,out_width,output_sx+dx+k,p);
+@@ -1051,7 +1077,7 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
+                     if(color256){
+                         const uint32_t addr=(tile_index<<5)+((py&7)<<3)+((px>>3)<<6)+(px&7);
+                         index=obj_view8(vram,engine,addr);if(!index)continue;
+-                        if(u.dispcnt&0x80000000u)color=static_cast<uint16_t>(nds_vram_read_obj_extpal(engine,(((a2>>12)&0xFu)<<9)+(index<<1),2));
++                        if(u.dispcnt&0x80000000u)color=obj_ext_color(vram, engine, (((a2>>12)&0xFu)<<9)+(index<<1));
+                         else color=view16(palette,pal_base+(index<<1));
+                     }else{
+                         const uint32_t addr=(tile_index<<5)+((py&7)<<2)+((px>>3)<<5)+((px&7)>>1);
+@@ -1891,6 +1917,49 @@ void latch_line(int y, LineJob& job) {
+             raster.unit.bgx[3] == u.bgx[3] && raster.unit.bgy[3] == u.bgy[3])
+             ++raster.lines;
+     }
++    if (g_capture_ground_raster && engine_a_renders && !job.cap &&
++        job.palette[0] && job.oam[0] && job.vram[0]) {
++        auto& raster = g_ground_raster[job.buffer];
++        const auto& u = job.unit[0];
++        if (y == 0) {
++            raster.unit = u;
++            raster.screen = job.screen[0];
++            std::copy_n(job.palette[0], raster.palette.size(), raster.palette.data());
++            std::copy_n(job.oam[0], raster.oam.size(), raster.oam.data());
++            raster.view = {};
++            const auto copy = [](auto& blocks, const auto& source, auto& view) {
++                for (size_t i = 0; i < blocks.size(); ++i) {
++                    if (!source[i]) continue;
++                    std::copy_n(source[i], blocks[i].size(), blocks[i].data());
++                    view[i] = blocks[i].data();
++                }
++            };
++            copy(raster.bg_blocks, job.vram[0]->bg, raster.view.bg);
++            copy(raster.obj_blocks, job.vram[0]->obj, raster.view.obj);
++            uint8_t* bg_ext = (u.dispcnt & 0x40000000u) ? raster.bg_ext_palette.data() : nullptr;
++            uint8_t* obj_ext = (u.dispcnt & 0x80000000u) ? raster.obj_ext_palette.data() : nullptr;
++            nds_vram_copy_engine_a_ext_palettes(bg_ext, obj_ext);
++            raster.view.bg_ext_palette = bg_ext;
++            raster.view.obj_ext_palette = obj_ext;
++        }
++        const auto& first = raster.unit;
++        if (raster.lines == y && raster.screen == job.screen[0] &&
++            (y != 0 || !nds_vram_engine_a_overlap()) && first.dispcnt == u.dispcnt && first.bldcnt == u.bldcnt &&
++            first.bldalpha == u.bldalpha && first.eva == u.eva &&
++            first.evb == u.evb && first.evy == u.evy &&
++            first.master_bright == u.master_bright &&
++            std::equal(std::begin(first.bgcnt), std::end(first.bgcnt), u.bgcnt) &&
++            std::equal(std::begin(first.bgx), std::end(first.bgx), u.bgx) &&
++            std::equal(std::begin(first.bgy), std::end(first.bgy), u.bgy) &&
++            std::equal(std::begin(first.win), std::end(first.win), u.win) &&
++            first.obj_mosaic_x == u.obj_mosaic_x && first.obj_mosaic_y == u.obj_mosaic_y &&
++            !std::memcmp(raster.palette.data(), job.palette[0], raster.palette.size()) &&
++            !std::memcmp(raster.oam.data(), job.oam[0], raster.oam.size()))
++            ++raster.lines;
++#if __has_include("camera/dungeon_entities.hpp")
++        if (y == 0) skyrecomp::camera::dungeon_entity_raster.LatchOam(job.oam[0]);
++#endif
++    }
+     if (engine_a_renders &&
+         line_general_path(job.unit[0], 0, job.bg0_3d, job.cap)) {
+         const bool capture_uses_3d = job.cap &&
+@@ -1903,11 +1972,11 @@ void latch_line(int y, LineJob& job) {
+             job.line3d = job.line3d_storage.data();
+         }
+         if (job.bg0_3d) {
+-            if (g_capture_dungeon_raster) {
+-                auto* dst = g_dungeon_weather[job.buffer].data() + y * 256;
++            if (g_capture_dungeon_raster || g_capture_ground_raster) {
++                auto* dst = g_camera_3d[job.buffer].data() + y * 256;
+                 if (line3d) std::copy_n(line3d, 256, dst);
+                 else std::fill_n(dst, 256, 0u);
+-                g_dungeon_weather_lines[job.buffer][y] = true;
++                g_camera_3d_lines[job.buffer][y] = true;
+             }
+             const uint16_t wide_width = nds_gpu3d_output_width();
+             if (wide_width > 256u &&
+@@ -2319,7 +2388,8 @@ void nds_gpu2d_reset(){
+     g_unit={};
+     g_front = 0;
+     g_dungeon_raster = {};
+-    g_dungeon_weather_lines = {};
++    for (auto& raster : g_ground_raster) raster.lines = 0;
++    g_camera_3d_lines = {};
+     g_direct_frame_active = false;
+     g_direct_present_frame_active = false;
+     g_frame_capture_active = false;
+@@ -2485,7 +2555,8 @@ bool gpu2d_savestate_import(const NdsGpu2dSaveState& in,
+     }
+     g_front = in.front;
+     g_dungeon_raster = {};
+-    g_dungeon_weather_lines = {};
++    for (auto& raster : g_ground_raster) raster.lines = 0;
++    g_camera_3d_lines = {};
+     g_frame_capture_active = in.frame_capture_active != 0u;
+     g_present_capture_active = in.present_capture_active != 0u;
+ 
+@@ -2658,7 +2729,8 @@ void nds_gpu2d_finish_frame(){
+     g_wide_affine_lines[g_front ^ 1] = {};
+     g_wide_3d_line_width[g_front ^ 1].fill(0);
+     g_dungeon_raster[g_front ^ 1].lines = 0;
+-    g_dungeon_weather_lines[g_front ^ 1].fill(false);
++    g_ground_raster[g_front ^ 1].lines = 0;
++    g_camera_3d_lines[g_front ^ 1].fill(false);
+ }
+ void nds_gpu2d_vblank(){
+     drain_pool(NDS_GPU2D_FENCE_FRAME);
+@@ -3192,7 +3264,9 @@ bool composite_2d_wide_frame(const Unit& u, const uint8_t* palette,
+                              const NdsVramRendererView& vram,
+                              int output_width, int extra,
+                              AdaptiveFrame& out, const uint16_t* dungeon_tiles,
+-                             bool bg0_3d, const DungeonCameraSample* camera = nullptr) {
++                             bool bg0_3d, const DungeonCameraSample* camera = nullptr,
++                             const std::array<NdsGpu2dGroundLayer, 4>* ground = nullptr,
++                             bool ground_real_frame = false) {
+     const bool dungeon = dungeon_tiles != nullptr;
+     static bool logged_wide_2d = false;
+     if (!camera && !logged_wide_2d) {
+@@ -3214,10 +3288,11 @@ bool composite_2d_wide_frame(const Unit& u, const uint8_t* palette,
+         // Dungeon BG3 scrolls with the camera. The other text layers
+         // carry native viewport overlays such as the tile grid.
+         if (dungeon && (camera ? bg == 3 : bg != 3)) continue;
++        if (ground && (*ground)[bg].map.entries) continue;
+         active_bgs[bg_count++] = bg;
+     }
+     const uint8_t prio3d = static_cast<uint8_t>(u.bgcnt[0] & 3u);
+-    const bool margins_only = dungeon && !camera;
++    const bool margins_only = (dungeon && !camera) || ground_real_frame;
+     const int pixel_count = margins_only ? output_width - 256 : output_width;
+ 
+     std::array<Pixel, kMaxAdaptiveWidth> obj{};
+@@ -3234,12 +3309,12 @@ bool composite_2d_wide_frame(const Unit& u, const uint8_t* palette,
+ 
+     for (int y = 0; y < 192; ++y) {
+         render_obj_line(u, 0, y, obj.data(), output_width, oam, palette, vram,
+-                        obj_window.data(), !dungeon, dungeon);
++                        obj_window.data(), !dungeon && !ground, dungeon);
+         if (offsets) {
+             for (int ty = 0; ty < object_taps_y; ++ty) {
+                 for (int tx = 0; tx < object_taps_x; ++tx) {
+                     render_obj_line(u, 0, y, moved_objects[ty * 2 + tx].data(),
+-                        output_width, oam, palette, vram, nullptr, false, true, offsets, tx, ty);
++                        output_width, oam, palette, vram, nullptr, false, dungeon, offsets, tx, ty);
+                 }
+             }
+         }
+@@ -3247,11 +3322,11 @@ bool composite_2d_wide_frame(const Unit& u, const uint8_t* palette,
+         const uint32_t* native_weather = nullptr;
+         // Only raster-time snapshots belong to the published native
+         // frame. During width changes, missing weather lines are transparent.
+-        if (bg0_3d && g_wide_3d_line_width[g_front][y] == output_width)
++        if (bg0_3d && !ground && g_wide_3d_line_width[g_front][y] == output_width)
+             line3d = g_wide_3d_frame[g_front].data() + static_cast<size_t>(y) * output_width;
+         if (camera && bg0_3d) {
+-            if (!g_dungeon_weather_lines[g_front][y]) return false;
+-            native_weather = g_dungeon_weather[g_front].data() + y * 256;
++            if (!g_camera_3d_lines[g_front][y]) return false;
++            native_weather = g_camera_3d[g_front].data() + y * 256;
+         }
+         for (size_t i = 0; i < bg_count; ++i) {
+             const int bg = active_bgs[i];
+@@ -3271,8 +3346,22 @@ bool composite_2d_wide_frame(const Unit& u, const uint8_t* palette,
+                     ? static_cast<uint16_t>(p.color | 0x8000u) : 0u;
+             }
+         }
++        std::array<std::array<TextLine, 3>, 4> ground_rows{};
++        bool ground_half_x = false, ground_half_y = false;
++        if (ground) {
++            for (int bg = 0; bg < 4; ++bg) {
++                const auto& layer = (*ground)[bg];
++                if (!layer.map.entries || !(active_mask & (1u << bg))) continue;
++                auto& rows = ground_rows[bg];
++                rows[0] = prepare_text_line(u, 0, bg, y, palette, &vram);
++                rows[1] = prepare_text_line(u, 0, bg, y + (layer.dy_q8 >> 8), palette, &vram);
++                rows[2] = prepare_text_line(u, 0, bg, y + (layer.dy_q8 >> 8) + 1, palette, &vram);
++                ground_half_x |= (layer.dx_q8 & 128) != 0;
++                ground_half_y |= (layer.dy_q8 & 128) != 0;
++            }
++        }
+         TextLine terrain{}, shifted{}, next_row{};
+-        if (camera) {
++        if (camera && !ground) {
+             terrain = prepare_text_line(u, 0, 3, y, palette, &camera->terrain);
+             shifted = prepare_text_line(u, 0, 3, y + camera->dy, palette, &camera->terrain);
+             if (camera->half_y)
+@@ -3304,7 +3393,7 @@ bool composite_2d_wide_frame(const Unit& u, const uint8_t* palette,
+                 }
+             };
+             for (size_t i = 0; i < bg_count; ++i) {
+-                if (camera && !native_column) break;
++                if ((camera || ground) && !native_column) break;
+                 const uint16_t c = bg_lines[i].color[camera ? hud_x : x];
+                 if (!(c & 0x8000u) ||
+                     !(window_mask & bg_lines[i].target)) {
+@@ -3342,6 +3431,47 @@ bool composite_2d_wide_frame(const Unit& u, const uint8_t* palette,
+                 dst[x] = to_rgb32(push_object(obj[x], top, below));
+                 continue;
+             }
++            if (ground) {
++                const auto sample = [&](bool native, int tx, int ty) {
++                    Pixel front = top, second = below;
++                    for (int bg = 0; bg < 4; ++bg) {
++                        const auto& layer = (*ground)[bg];
++                        if (!layer.map.entries || !(active_mask & window_mask & (1u << bg))) continue;
++                        const int sx = native ? hud_x : hud_x + (layer.dx_q8 >> 8) +
++                            ((layer.dx_q8 & 128) ? tx : 0);
++                        const int dy = native ? 0 : (layer.dy_q8 >> 8) +
++                            ((layer.dy_q8 & 128) ? ty : 0);
++                        const int row = native ? 0 : 1 + ((layer.dy_q8 & 128) ? ty : 0);
++                        const bool streamed = sx >= 0 && sx < 256 && y + dy >= 0 && y + dy < 192;
++                        Pixel p = text_pixel(ground_rows[bg][row], sx,
++                                             streamed ? nullptr : layer.map.entries);
++                        if (!p.valid) continue;
++                        p.color = rgb6(static_cast<uint16_t>(p.color));
++                        if (ahead(p, front)) {
++                            second = front;
++                            front = p;
++                        } else if (ahead(p, second)) {
++                            second = p;
++                        }
++                    }
++                    if (native || !offsets) return push_object(obj[x], front, second);
++                    const int ox = ground_half_x && object_taps_x == 2 ? 1 - tx : tx;
++                    const int oy = ground_half_y && object_taps_y == 2 ? 1 - ty : ty;
++                    return push_object(moved_objects[(oy % object_taps_y) * 2 + ox % object_taps_x][x],
++                                       front, second);
++                };
++                if (native_column && to_rgb32(sample(true, 0, 0)) != camera->native[y * 256 + hud_x])
++                    return false;
++                const bool two_x = ground_half_x || object_taps_x == 2;
++                const bool two_y = ground_half_y || object_taps_y == 2;
++                const auto sample_row = [&](int ty) {
++                    const auto left = sample(false, 0, ty);
++                    return two_x ? blend(left, sample(false, 1, ty), 8, 8) : left;
++                };
++                const auto upper = sample_row(0);
++                dst[x] = to_rgb32(two_y ? blend(upper, sample_row(1), 8, 8) : upper);
++                continue;
++            }
+             const auto sample = [&](TextLine& row, int sx, int sy, bool native,
+                                     int terrain_tap_x = 0, int terrain_tap_y = 0) {
+                 Pixel front = top;
+@@ -3408,7 +3538,19 @@ void nds_gpu2d_capture_dungeon_raster(bool enabled) {
+     g_capture_dungeon_raster = enabled;
+ }
+ 
+-void nds_gpu2d_note_dungeon_vram_change(const uint8_t* block) {
++void nds_gpu2d_capture_ground_raster(bool enabled) {
++    g_capture_ground_raster = enabled;
++}
++
++void nds_gpu2d_note_vram_change(const uint8_t* block, uint8_t usage) {
++    if (g_capture_ground_raster) {
++        auto& ground = g_ground_raster[g_front ^ 1];
++        if (ground.lines > 0 && ground.lines < 192 &&
++            (!block || (usage & NDS_GPU2D_ENGINE_A_TILES) ||
++             ((usage & NDS_GPU2D_ENGINE_A_BG_EXT) && ground.view.bg_ext_palette) ||
++             ((usage & NDS_GPU2D_ENGINE_A_OBJ_EXT) && ground.view.obj_ext_palette)))
++            ground.lines = -1;
++    }
+     if (!g_capture_dungeon_raster) return;
+     auto& raster = g_dungeon_raster[g_front ^ 1];
+     if (raster.lines <= 0 || raster.lines >= 192 || raster.terrain_changed) return;
+@@ -3455,6 +3597,57 @@ const uint32_t* nds_gpu2d_dungeon_camera_frame(int screen, uint16_t width,
+         ? midpoint.data() : nullptr;
+ }
+ 
++bool nds_gpu2d_ground_raster_matches(int screen, const std::array<NdsGpu2dGroundLayer, 4>& layers) {
++    const auto& raster = g_ground_raster[g_front];
++    const bool bg0_3d = (raster.unit.dispcnt & 0x108u) == 0x108u;
++    if (raster.lines != 192 || raster.screen != static_cast<unsigned>(screen) ||
++        !wide_2d_scene_supported(raster.unit, bg0_3d)) return false;
++    bool has_map = false;
++    const uint8_t active = bg_active_mask(raster.unit, bg0_3d);
++    for (int bg = 0; bg < 4; ++bg) {
++        const auto& map = layers[bg].map;
++        if (!map.entries || !(active & (1u << bg))) continue;
++        if ((raster.unit.bgcnt[bg] >> 14) != 1u ||
++            raster.unit.bgx[bg] != map.scroll_x || (raster.unit.bgy[bg] & 255) != map.scroll_y)
++            return false;
++        has_map = true;
++    }
++    return has_map;
++}
++
++const uint32_t* nds_gpu2d_ground_camera_frame(int screen, uint16_t width,
++    const std::array<NdsGpu2dGroundLayer, 4>& layers, const ObjectOffsets* object_offsets,
++    bool real_frame) {
++    if (width < 256 || width > kMaxAdaptiveWidth || width != nds_gpu3d_output_width() ||
++        g_adaptive_center_native || !nds_gpu2d_ground_raster_matches(screen, layers))
++        return nullptr;
++    const auto& raster = g_ground_raster[g_front];
++    auto view = raster.view;
++    static const std::array<uint8_t, 0x4000> zero{};
++    for (auto& bg : view.bg) if (!bg) bg = zero.data();
++    for (auto& obj : view.obj) if (!obj) obj = zero.data();
++
++    for (const auto& layer : layers) {
++        if (layer.dx_q8 % 128 || layer.dy_q8 % 128 ||
++            std::abs(layer.dx_q8) > 12 * 256 || std::abs(layer.dy_q8) > 12 * 256)
++            return nullptr;
++    }
++    const DungeonCameraSample camera{nds_gpu2d_framebuffer(screen), view, 0, 0, false, false, object_offsets};
++    static AdaptiveFrame real, midpoint;
++    auto& out = real_frame ? real : midpoint;
++    const bool bg0_3d = (raster.unit.dispcnt & 0x108u) == 0x108u;
++    const int left = (width - 256) / 2;
++    if (!composite_2d_wide_frame(raster.unit, raster.palette.data(), raster.oam.data(), view, width,
++                                 left, out, nullptr, bg0_3d, &camera, &layers, real_frame))
++        return nullptr;
++    if (real_frame) {
++        // Widen only the margins. The original raster owns the real center.
++        for (int line = 0; line < 192; ++line)
++            std::copy_n(camera.native + line * 256, 256, out.data() + line * width + left);
++    }
++    return out.data();
++}
++
+ const uint32_t* nds_gpu2d_adaptive_framebuffer(int screen, uint16_t* width,
+     NdsGpu2dScene scene, const NdsGpu2dDungeonMap* dungeon_map) {
+     drain_pool(NDS_GPU2D_FENCE_PRESENT);
+diff --git a/runner/src/gpu2d.h b/runner/src/gpu2d.h
+index f61c1fff093a9097eac63c846e3b3ea0320c0b26..2b7b9df9b6c98c8594f3576470740d665db05679 100644
+--- a/runner/src/gpu2d.h
++++ b/runner/src/gpu2d.h
+@@ -87,13 +87,28 @@ struct NdsGpu2dDungeonMap {
+ // Capture the engine-A HUD, OAM, scroll, and weather for midpoint presentation.
+ void nds_gpu2d_capture_dungeon_raster(bool enabled);
+ // A null block invalidates the snapshot on a VRAM remap.
+-void nds_gpu2d_note_dungeon_vram_change(const uint8_t* block);
++enum NdsGpu2dVramUsage : uint8_t {
++    NDS_GPU2D_ENGINE_A_TILES = 1,
++    NDS_GPU2D_ENGINE_A_BG_EXT = 2,
++    NDS_GPU2D_ENGINE_A_OBJ_EXT = 4,
++};
++void nds_gpu2d_note_vram_change(const uint8_t* block, uint8_t usage);
+ bool nds_gpu2d_dungeon_scroll(int screen, uint16_t& x, uint16_t& y);
+ // Host-only midpoint surface. The map must cover the shifted viewport taps.
+ // A null result means the current frame could not be reproduced safely.
+ const uint32_t* nds_gpu2d_dungeon_camera_frame(int screen, uint16_t width,
+     const NdsGpu2dDungeonMap& map, int16_t dx_q8, int16_t dy_q8,
+     const std::array<std::array<int8_t, 2>, 128>* object_offsets = nullptr);
++struct NdsGpu2dGroundLayer {
++    NdsGpu2dDungeonMap map{};
++    int16_t dx_q8 = 0, dy_q8 = 0;
++};
++void nds_gpu2d_capture_ground_raster(bool enabled);
++bool nds_gpu2d_ground_raster_matches(int screen, const std::array<NdsGpu2dGroundLayer, 4>& layers);
++const uint32_t* nds_gpu2d_ground_camera_frame(int screen, uint16_t width,
++    const std::array<NdsGpu2dGroundLayer, 4>& layers,
++    const std::array<std::array<int8_t, 2>, 128>* object_offsets = nullptr,
++    bool real_frame = false);
+ // Returns the native framebuffer with width=256 when no enhanced surface is
+ // active for this physical LCD.
+ const uint32_t* nds_gpu2d_adaptive_framebuffer(int screen, uint16_t* width,
+diff --git a/runner/src/vram.cpp b/runner/src/vram.cpp
+index 019f829e5e73dcdaae2f5baeb9d57ea25a624563..706c69d5e7b6dfa31bc4a12098ec917ef586654a 100644
+--- a/runner/src/vram.cpp
++++ b/runner/src/vram.cpp
+@@ -47,6 +47,7 @@ std::array<uint16_t, 8> g_texpal{};
+ std::array<uint16_t, 2> g_arm7{};
+ std::array<NdsVramRendererView, 2> g_renderer_view{};
+ uint64_t g_texture_generation = 1;
++std::array<uint8_t, 9> g_engine_a_vram_usage{};
+ 
+ const uint8_t* direct_chunk(uint16_t mask, uint32_t virtual_base) {
+     if (!mask || (mask & (mask - 1u))) return nullptr;
+@@ -57,6 +58,22 @@ const uint8_t* direct_chunk(uint16_t mask, uint32_t virtual_base) {
+ 
+ void refresh_renderer_views() {
+     g_renderer_view = {};
++    // Cache the engine-A dependencies once per remap. VRAM writes use the
++    // physical bank because guest addresses can alias the renderer's data.
++    const auto bank_mask = [](const auto& map) {
++        unsigned banks = 0;
++        for (const auto mask : map) banks |= mask;
++        return banks;
++    };
++    const unsigned tiles = bank_mask(g_abg) | bank_mask(g_aobj);
++    const unsigned bg_ext = bank_mask(g_abg_ext);
++    for (unsigned bank = 0; bank < g_engine_a_vram_usage.size(); ++bank) {
++        const unsigned bit = 1u << bank;
++        g_engine_a_vram_usage[bank] =
++            (tiles & bit ? NDS_GPU2D_ENGINE_A_TILES : 0) |
++            (bg_ext & bit ? NDS_GPU2D_ENGINE_A_BG_EXT : 0) |
++            (g_aobj_ext & bit ? NDS_GPU2D_ENGINE_A_OBJ_EXT : 0);
++    }
+     for (uint32_t chunk = 0; chunk < 32; ++chunk)
+         g_renderer_view[0].bg[chunk] =
+             direct_chunk(g_abg[chunk], chunk << 14u);
+@@ -97,7 +114,7 @@ void bank_write(unsigned bank, uint32_t addr, uint32_t value, uint32_t width) {
+     if (bank >= 9) return;
+     const uint32_t off = addr & (kBankSize[bank] - 1u);
+     const uint32_t physical = kBankOffset[bank] + off;
+-    nds_gpu2d_note_dungeon_vram_change(&g_vram[physical & ~0x3FFFu]);
++    nds_gpu2d_note_vram_change(&g_vram[physical & ~0x3FFFu], g_engine_a_vram_usage[bank]);
+     store(&g_vram[physical], value, width);
+     const uint32_t end = std::min<uint32_t>(kTotalVram, physical + width);
+     std::fill(g_vram_written.begin() + physical,
+@@ -395,7 +412,7 @@ void nds_vram_map(unsigned bank, uint8_t value) {
+     if (next == g_cnt[bank]) return;
+     // A remap rebuilds the flattened renderer views a worker dereferences.
+     nds_gpu2d_memory_fence(NDS_GPU2D_FENCE_VRAMCNT);
+-    nds_gpu2d_note_dungeon_vram_change(nullptr);
++    nds_gpu2d_note_vram_change(nullptr, 0);
+     apply_map(bank, g_cnt[bank], false);
+     g_cnt[bank] = next;
+     apply_map(bank, next, true);
+@@ -580,6 +597,28 @@ const uint8_t* nds_vram_renderer_oam(int engine) {
+     return (nds_powercontrol9() & bit) ? g_oam.data() + engine * 0x400u
+                                      : nullptr;
+ }
++bool nds_vram_engine_a_overlap() {
++    const auto overlaps = [](uint16_t mask) { return (mask & (mask - 1u)) != 0; };
++    return std::any_of(g_abg.begin(), g_abg.end(), overlaps) ||
++           std::any_of(g_aobj.begin(), g_aobj.end(), overlaps);
++}
++
++void nds_vram_copy_engine_a_ext_palettes(uint8_t* bg, uint8_t* obj) {
++    const auto copy = [](uint8_t* out, uint16_t mask, uint32_t base) {
++        constexpr uint32_t kSlotBytes = 0x2000;
++        if (!mask) std::fill_n(out, kSlotBytes, 0);
++        else if (const auto* direct = direct_chunk(mask, base))
++            std::copy_n(direct, kSlotBytes, out);
++        else for (uint32_t i = 0; i < kSlotBytes; i += 4)
++            store(out + i, mapped_read(mask, base + i, 4), 4);
++    };
++    if (bg) {
++        for (uint32_t slot = 0; slot < g_abg_ext.size(); ++slot)
++            copy(bg + slot * 0x2000, g_abg_ext[slot], slot * 0x2000);
++    }
++    if (obj) copy(obj, g_aobj_ext, 0);
++}
++
+ const NdsVramRendererView* nds_vram_renderer_view(int engine) {
+     return &g_renderer_view[engine & 1];
+ }
+diff --git a/runner/src/vram.h b/runner/src/vram.h
+index 942493b98c67b6d1fcb58a66a090ef6fb7e83256..6719d339974afd261e3adc0ad87e161b2820fe37 100644
+--- a/runner/src/vram.h
++++ b/runner/src/vram.h
+@@ -42,7 +42,12 @@ const uint8_t* nds_vram_renderer_oam(int engine);
+ struct NdsVramRendererView {
+     const uint8_t* bg[32];
+     const uint8_t* obj[16];
++    const uint8_t* bg_ext_palette = nullptr;
++    const uint8_t* obj_ext_palette = nullptr;
+ };
++bool nds_vram_engine_a_overlap();
++// Optional engine-A snapshots (32 KiB BG, 8 KiB OBJ).
++void nds_vram_copy_engine_a_ext_palettes(uint8_t* bg, uint8_t* obj);
+ const NdsVramRendererView* nds_vram_renderer_view(int engine);
+ 
+ // 3D renderer flattened texture views: refresh the OR-combined texture-slot
+diff --git a/runner/tests/gpu2d_window_test.cpp b/runner/tests/gpu2d_window_test.cpp
+index fe767258e6c72f3635ba323709988609f27d6f6e..75a455a8656e4e191f1ee86a7931744d9566b63a 100644
+--- a/runner/tests/gpu2d_window_test.cpp
++++ b/runner/tests/gpu2d_window_test.cpp
+@@ -16,6 +16,7 @@ namespace {
+ 
+ std::array<uint8_t, 0x400> g_palette{};
+ std::array<uint8_t, 0x400> g_oam{};
++std::array<uint8_t, 0x8000> g_bg_ext{};
+ NdsVramRendererView g_view{};
+ std::array<uint32_t, 448> g_3d_line{};
+ std::array<uint32_t, 256> g_capture_reference_line{};
+@@ -882,7 +883,7 @@ bool test_dungeon_camera_midpoint() {
+             nds_gpu2d_start_frame();
+             nds_gpu2d_render_scanline(0);
+             if (change_vram) {
+-                nds_gpu2d_note_dungeon_vram_change(bg_vram.data());
++                nds_gpu2d_note_vram_change(bg_vram.data(), NDS_GPU2D_ENGINE_A_TILES);
+                 bg_vram[96] = 0x22u; // outside the native view
+             } else {
+                 g_unit[0].bgcnt[3] ^= 1u;
+@@ -900,6 +901,90 @@ bool test_dungeon_camera_midpoint() {
+     return true;
+ }
+ 
++bool test_ground_camera_midpoint() {
++    nds_gpu2d_reset();
++    std::array<uint8_t, 0x4000> obj_vram{}, bg_vram{};
++    std::array<uint16_t, 64 * 32> tiles{};
++    reset_obj_fixture(obj_vram);
++    g_powercontrol = 0x8002u;
++    g_view.bg[0] = bg_vram.data();
++    std::fill_n(bg_vram.data() + 32, 32, 0x21u);
++    std::fill_n(bg_vram.data() + 64, 32, 0x33u);
++    for (int i = 0x2000; i < 0x3000; i += 2) bg_vram[i] = 1;
++    write16(g_palette, 2, 0x001Fu);
++    write16(g_palette, 4, 0x03E0u);
++    write16(g_palette, 6, 0x7C00u);
++    write16(g_palette, 0x202, 0x7C00u);
++    set_4bpp_index(obj_vram, 0, 0, 1);
++    set_obj(0, 0, 12, 0);
++    tiles.fill(2);
++    g_3d_line.fill(0);
++    g_3d_line[20] = rgb6(0x7C00u) | (31u << 24);
++    // A fixed 8bpp HUD tile uses the extended BG1 palette.
++    bg_vram[0x3000] = 3;
++    bg_vram[3 * 64] = 1;
++    g_unit[0].dispcnt = 0xC0011B08u;
++    g_unit[0].bgcnt[1] = 0x0680u;
++    g_unit[0].bgcnt[3] = 0x4403u;
++    std::array<NdsGpu2dGroundLayer, 4> layers{};
++    layers[3] = {{tiles.data(), 0, 0}, 128, 0};
++    ObjectOffsets offsets{};
++    offsets[0] = {-1, 0};
++    const auto red = rgb6(0x001Fu), green = rgb6(0x03E0u), blue = rgb6(0x7C00u);
++
++    for (uint16_t width : {256, 342, 448}) {
++        const int left = (width - 256) / 2;
++        g_3d_output_width = width;
++        g_bg_ext[0x2003] = 0x7C;
++        nds_gpu2d_capture_ground_raster(true);
++        nds_gpu2d_start_frame();
++        for (int line = 0; line < 192; ++line) nds_gpu2d_render_scanline(line);
++        nds_gpu2d_finish_frame();
++        if (!nds_gpu2d_ground_raster_matches(0, layers)) return false;
++        if (nds_gpu2d_ground_raster_matches(1, layers)) return false;
++        layers[3].map.scroll_x = 1;
++        if (nds_gpu2d_ground_raster_matches(0, layers)) return false;
++        layers[3].map.scroll_x = 0;
++
++        auto real_layers = layers;
++        real_layers[3].dx_q8 = 0;
++        const auto* real = nds_gpu2d_ground_camera_frame(0, width, real_layers, nullptr, true);
++        if (!real || !std::equal(real + left, real + left + 256, nds_gpu2d_framebuffer(0)) ||
++            (left && real[left - 1] != to_rgb32(blue))) return false;
++
++        // VBlank writes affect the next real frame, not the captured one.
++        nds_gpu2d_note_vram_change(bg_vram.data(), NDS_GPU2D_ENGINE_A_TILES);
++        bg_vram[32] = 0x22;
++        g_bg_ext[0x2003] = 0;
++        const auto* pixels = nds_gpu2d_ground_camera_frame(0, width, layers, &offsets);
++        if (!pixels || pixels[left] != to_rgb32(blue) || pixels[left + 12] != to_rgb32(blend(blue, green, 8, 8)) ||
++            pixels[left + 16] != to_rgb32(blend(red, green, 8, 8)) ||
++            pixels[left + 20] != to_rgb32(blue) ||
++            (left && pixels[left - 1] != to_rgb32(blend(blue, red, 8, 8))))
++            return false;
++        bg_vram[32] = 0x21;
++    }
++
++    const auto raster_survives = [&](auto change) {
++        nds_gpu2d_start_frame();
++        nds_gpu2d_render_scanline(0);
++        change();
++        for (int line = 1; line < 192; ++line) nds_gpu2d_render_scanline(line);
++        nds_gpu2d_finish_frame();
++        return nds_gpu2d_ground_raster_matches(0, layers);
++    };
++    const bool filtered =
++        raster_survives([&] { nds_gpu2d_note_vram_change(bg_vram.data(), 0); }) &&
++        !raster_survives([&] { nds_gpu2d_note_vram_change(bg_vram.data(), NDS_GPU2D_ENGINE_A_TILES); }) &&
++        !raster_survives([&] { nds_gpu2d_note_vram_change(g_bg_ext.data(), NDS_GPU2D_ENGINE_A_BG_EXT); }) &&
++        !raster_survives([] { nds_gpu2d_note_vram_change(nullptr, 0); });
++    // Test the effective coefficients independently of raw BLDALPHA.
++    const bool eva_rejected = !raster_survives([] { g_unit[0].eva ^= 1; });
++    const bool evb_rejected = !raster_survives([] { g_unit[0].evb ^= 1; });
++    nds_gpu2d_capture_ground_raster(false);
++    return filtered && eva_rejected && evb_rejected;
++}
++
+ bool test_adaptive_window_x() {
+     // HUD-sourced columns keep their native coordinate; margins clamp to the
+     // nearest native edge column instead of wrapping through uint8_t.
+@@ -1151,10 +1236,17 @@ bool test_adaptive_helpers_match_serial() {
+ uint16_t nds_powercontrol9() { return g_powercontrol; }
+ const uint8_t* nds_vram_renderer_palette(int) { return g_palette.data(); }
+ const uint8_t* nds_vram_renderer_oam(int) { return g_oam.data(); }
++bool nds_vram_engine_a_overlap() { return false; }
++void nds_vram_copy_engine_a_ext_palettes(uint8_t* bg, uint8_t* obj) {
++    if (bg) std::copy(g_bg_ext.begin(), g_bg_ext.end(), bg);
++    if (obj) std::fill_n(obj, 0x2000, 0);
++}
+ const NdsVramRendererView* nds_vram_renderer_view(int) { return &g_view; }
+ uint32_t nds_vram_read_bg(int, uint32_t, uint32_t) { return 0; }
+ uint32_t nds_vram_read_obj(int, uint32_t, uint32_t) { return 0; }
+-uint32_t nds_vram_read_bg_extpal(int, uint32_t, uint32_t) { return 0; }
++uint32_t nds_vram_read_bg_extpal(int, uint32_t addr, uint32_t) {
++    return g_bg_ext[addr] | (uint32_t{g_bg_ext[addr + 1]} << 8);
++}
+ uint32_t nds_vram_read_obj_extpal(int, uint32_t, uint32_t) { return 0; }
+ bool nds_vram_lcdc_mapped(unsigned) { return g_lcdc_mapped; }
+ uint8_t* nds_vram_bank_data(unsigned) { return g_capture_bank.data(); }
+@@ -1243,6 +1335,7 @@ int main() {
+     if (!test_adaptive_affine_tiles()) return 21;
+     if (!test_bottom_dungeon_margins()) return 22;
+     if (!test_dungeon_camera_midpoint()) return 23;
++    if (!test_ground_camera_midpoint()) return 24;
+     nds_gpu2d_set_wide_affine(false);
+     return 0;
+ }

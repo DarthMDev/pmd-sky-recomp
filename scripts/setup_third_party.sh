@@ -106,7 +106,7 @@ apply_patches() (
         patches+=(ndsrecomp-ios.patch ndsrecomp-ios-touch.patch)
     fi
     patches+=(ndsrecomp-sky-metal.patch ndsrecomp-sky-camera-interpolation.patch
-              ndsrecomp-sky-entity-interpolation.patch)
+              ndsrecomp-sky-entity-interpolation.patch ndsrecomp-sky-ground-interpolation.patch)
 
     stage="$(mktemp -d)"
     trap 'rm -rf -- "${stage}"' EXIT
