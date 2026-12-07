@@ -240,19 +240,34 @@ public static partial class ModManagerService
             return new ParsedModMetadata(id, name, author, version, priority, description, enabled);
 
         var text = File.ReadAllText(tomlPath, Encoding.UTF8);
+        bool inSection = false;
         foreach (var rawLine in text.Split('\n'))
         {
             var stripped = StripTomlComment(rawLine).Trim();
-            if (string.IsNullOrEmpty(stripped) || stripped.StartsWith('['))
+            if (string.IsNullOrEmpty(stripped))
                 continue;
+            if (stripped.StartsWith('['))
+            {
+                inSection = true;
+                continue;
+            }
 
             var eq = FindUnquotedEquals(stripped);
             if (eq < 0)
                 throw new FormatException($"Invalid mod.toml line in {tomlPath}: '{stripped}'");
+            if (inSection)
+                continue;
 
             var rawKey = stripped[..eq].Trim();
             var rawVal = stripped[(eq + 1)..].Trim();
             var key = DecodeTomlKey(rawKey, tomlPath);
+
+            if (rawKey.Contains('.'))
+            {
+                var rootSeg = rawKey[..rawKey.IndexOf('.')];
+                if (rootSeg is "id" or "name" or "author" or "version" or "description" or "priority" or "enabled")
+                    throw new FormatException($"Invalid dotted key '{key}' conflicts with scalar field in {tomlPath}");
+            }
 
             switch (key)
             {

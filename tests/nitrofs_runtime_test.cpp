@@ -441,11 +441,12 @@ void test_fail_closed_and_strong_error_safety() {
         assert(read_fid_bytes(rom, 1u) == (std::vector<uint8_t>{'U', 'N', 'I', 'C'}));
     }
 
-    // 3c. Invalid dotted TOML keys rejected
+    // 3c. Invalid dotted TOML keys rejected (including dotted keys rooted at scalar metadata fields)
     for (const char* bad_toml : {
              "id = \"bad_dot_lead\"\n.bad = 1\n",
              "id = \"bad_dot_trail\"\nbad. = 1\n",
              "id = \"bad_dot_double\"\na..b = 1\n",
+             "id = \"bad_dot_scalar\"\nenabled.extra = false\n",
          }) {
         const fs::path bad_mods = tmp.path / "bad_toml_mods";
         std::error_code ec;

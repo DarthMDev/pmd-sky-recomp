@@ -432,12 +432,17 @@ internal static class Program
         AssertEqual(imported.Priority, 1000, "Underscore separator priority");
         AssertEqual(imported.FileCount, 1, "Imported file count");
 
-        // Dotted key validation + quoted enabled key + folder named "(mods)" is not IsRootError
+        // Dotted key validation + quoted enabled key + table scope + folder named "(mods)" is not IsRootError
         var quotedMod = Path.Combine(tmp.Path, "quoted.toml");
         File.WriteAllText(quotedMod, "id = \"q\"\n\"enabled\" = false\n");
         Assert(!ModManagerService.ParseModToml(quotedMod, "q").Enabled, "Quoted enabled key decoded");
 
-        foreach (var badDotted in new[] { ".a = 1\n", "a. = 1\n", "a..b = 1\n" })
+        var scopedMod = Path.Combine(tmp.Path, "scoped.toml");
+        File.WriteAllText(scopedMod, "id = \"scoped\"\nenabled = true\n[metadata]\nenabled = false\nid = \"wrong\"\n");
+        var scopedMeta = ModManagerService.ParseModToml(scopedMod, "fallback");
+        Assert(scopedMeta.Enabled && scopedMeta.Id == "scoped", "Keys inside [metadata] table do not override root metadata");
+
+        foreach (var badDotted in new[] { ".a = 1\n", "a. = 1\n", "a..b = 1\n", "enabled.extra = false\n" })
         {
             var badToml = Path.Combine(tmp.Path, "bad_dotted.toml");
             File.WriteAllText(badToml, badDotted);

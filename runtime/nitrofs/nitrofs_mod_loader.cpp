@@ -873,6 +873,15 @@ bool parse_mod_toml(const std::filesystem::path& toml_path,
         std::string key;
         if (!decode_toml_key(raw_key, toml_utf8, key, error)) return false;
 
+        if (raw_key.find('.') != std::string_view::npos) {
+            const std::string_view root_seg = raw_key.substr(0, raw_key.find('.'));
+            if (root_seg == "id" || root_seg == "name" || root_seg == "author" ||
+                root_seg == "version" || root_seg == "description" ||
+                root_seg == "priority" || root_seg == "enabled") {
+                return set_error(error, "Invalid dotted key '" + key + "' conflicts with scalar field in " + toml_utf8);
+            }
+        }
+
         if (key == "id") {
             if (!unquote_toml_string(val, toml_utf8, key, out.id, error)) return false;
         } else if (key == "name") {
