@@ -68,7 +68,7 @@ public static partial class ModManagerService
         }
         catch (Exception ex)
         {
-            issues.Add(new ModValidationIssue("(mods)", $"Failed to enumerate mods folder: {ex.Message}"));
+            issues.Add(new ModValidationIssue("(mods)", $"Failed to enumerate mods folder: {ex.Message}", IsRootError: true));
             return new ModScanResult(Array.Empty<ModEntry>(), Array.Empty<ModConflict>(), issues);
         }
 
@@ -310,15 +310,22 @@ public static partial class ModManagerService
         if (rawKey.Length >= 2 &&
             ((rawKey[0] == '"' && rawKey[^1] == '"') || (rawKey[0] == '\'' && rawKey[^1] == '\'')))
             return UnquoteTomlString(rawKey, tomlPath, "key");
-        foreach (char c in rawKey)
+        if (string.IsNullOrEmpty(rawKey) || rawKey[0] == '.' || rawKey[^1] == '.')
+            throw new FormatException($"Invalid mod.toml key '{rawKey}' in {tomlPath}");
+        for (int i = 0; i < rawKey.Length; i++)
         {
+            char c = rawKey[i];
+            if (c == '.')
+            {
+                if (i + 1 < rawKey.Length && rawKey[i + 1] == '.')
+                    throw new FormatException($"Invalid mod.toml key '{rawKey}' in {tomlPath}");
+                continue;
+            }
             bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
                       (c >= '0' && c <= '9') || c == '_' || c == '-';
             if (!ok)
                 throw new FormatException($"Invalid mod.toml key '{rawKey}' in {tomlPath}");
         }
-        if (string.IsNullOrEmpty(rawKey))
-            throw new FormatException($"Empty mod.toml key in {tomlPath}");
         return rawKey;
     }
 

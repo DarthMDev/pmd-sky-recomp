@@ -322,13 +322,11 @@ public partial class MainViewModel : ViewModelBase
 
         try
         {
-            var refreshed = Mods.TryRefreshMods(out var modExportError);
-            var scanFailed = Mods.ValidationIssues.Any(
-                i => string.Equals(i.FolderName, "(mods)", StringComparison.Ordinal));
+            var exported = Mods.TryRefreshMods(out var scanFailed, out var modExportError);
             var manifestPath = Mods.EnabledCount > 0
                 ? RomPreparationService.GetActiveModsManifestPath()
                 : null;
-            if (!refreshed && (scanFailed || manifestPath != null))
+            if (scanFailed || (!exported && manifestPath != null))
             {
                 StatusMessage = $"Failed to prepare active_mods.json: {modExportError}";
                 ProgressText = "Launch Error";

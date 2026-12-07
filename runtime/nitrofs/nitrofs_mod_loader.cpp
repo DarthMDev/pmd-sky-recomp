@@ -336,12 +336,13 @@ struct JsonValue {
     double double_val = 0.0;
     std::string str_val;
     std::vector<JsonValue> array_val;
-    std::vector<std::pair<std::string, JsonValue>> object_val;
+    std::vector<std::string> object_keys;
+    std::vector<JsonValue> object_vals;
 
     const JsonValue* find(std::string_view key) const {
         if (kind != Kind::Object) return nullptr;
-        for (const auto& kv : object_val) {
-            if (kv.first == key) return &kv.second;
+        for (size_t i = 0; i < object_keys.size(); ++i) {
+            if (object_keys[i] == key) return &object_vals[i];
         }
         return nullptr;
     }
@@ -559,7 +560,8 @@ private:
                 ++_pos;
                 JsonValue val;
                 if (!parse_value(val, depth + 1, error)) return false;
-                out.object_val.emplace_back(std::move(key), std::move(val));
+                out.object_keys.push_back(std::move(key));
+                out.object_vals.push_back(std::move(val));
                 skip_ws();
                 if (_pos >= _s.size()) {
                     return set_error(error, "Unterminated JSON object");
@@ -760,7 +762,17 @@ bool decode_toml_key(std::string_view raw_key,
          (raw_key.front() == '\'' && raw_key.back() == '\''))) {
         return unquote_toml_string(raw_key, toml_path, "key", out_key, error);
     }
-    for (char c : raw_key) {
+    if (raw_key.empty() || raw_key.front() == '.' || raw_key.back() == '.') {
+        return set_error(error, "Invalid mod.toml key '" + std::string(raw_key) + "' in " + toml_path);
+    }
+    for (size_t i = 0; i < raw_key.size(); ++i) {
+        const char c = raw_key[i];
+        if (c == '.') {
+            if (i + 1 < raw_key.size() && raw_key[i + 1] == '.') {
+                return set_error(error, "Invalid mod.toml key '" + std::string(raw_key) + "' in " + toml_path);
+            }
+            continue;
+        }
         const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
                         (c >= '0' && c <= '9') || c == '_' || c == '-';
         if (!ok) {
@@ -768,7 +780,7 @@ bool decode_toml_key(std::string_view raw_key,
         }
     }
     out_key = std::string(raw_key);
-    return !out_key.empty();
+    return true;
 }
 
 bool parse_toml_bool(std::string_view raw,

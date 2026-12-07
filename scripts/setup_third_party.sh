@@ -138,6 +138,15 @@ apply_patches() (
     done
     if [[ "${all_applied}" == true ]]; then return; fi
 
+    # Reconstruct managed files from the pinned upstream commit before
+    # re-applying the full stack so updated patches upgrade cleanly.
+    while IFS= read -r file; do
+        mkdir -p "${stage}/$(dirname "${file}")"
+        git -C "${ndsrecomp}" show "HEAD:${file}" > "${stage}/${file}"
+    done <<< "${files}"
+    rm -f "${stage}/.git/index"
+    git -C "${stage}" add --all
+
     # Validate the complete stack before publishing any changes to the cache.
     for patch in "${patches[@]}"; do
         apply_patch "${stage}" "${patch}" required

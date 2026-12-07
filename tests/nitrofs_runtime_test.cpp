@@ -349,7 +349,7 @@ void test_directory_discovery_toml_rules() {
     write_bytes(mods_dir / "m1" / "romfs" / "data" / "target.bin", {'L', 'O'});
 
     write_text(mods_dir / "m2" / "mod.toml",
-               "id = \"high\"\npriority = 1_000\n\"custom=setting\" = \"x\"\nenabled = true\n");
+               "id = \"high\"\npriority = 1_000\nextra.setting = \"x\"\n\"custom=setting\" = \"x\"\nenabled = true\n");
     write_bytes(mods_dir / "m2" / "romfs" / "data" / "target.bin", {'H', 'I', 'G', 'H', '!'});
 
     write_text(mods_dir / "m3" / "mod.toml",
@@ -441,7 +441,20 @@ void test_fail_closed_and_strong_error_safety() {
         assert(read_fid_bytes(rom, 1u) == (std::vector<uint8_t>{'U', 'N', 'I', 'C'}));
     }
 
-    // 4. Symlink rejection (POSIX)
+    // 3c. Invalid dotted TOML keys rejected
+    for (const char* bad_toml : {
+             "id = \"bad_dot_lead\"\n.bad = 1\n",
+             "id = \"bad_dot_trail\"\nbad. = 1\n",
+             "id = \"bad_dot_double\"\na..b = 1\n",
+         }) {
+        const fs::path bad_mods = tmp.path / "bad_toml_mods";
+        std::error_code ec;
+        fs::remove_all(bad_mods, ec);
+        write_text(bad_mods / "m_bad" / "mod.toml", bad_toml);
+        write_bytes(bad_mods / "m_bad" / "romfs" / "data" / "target.bin", {1});
+        std::vector<ModLayerSpec> out;
+        assert(!discover_mods_in_directory(bad_mods, &out, &err));
+    }
 #if !defined(_WIN32)
     {
         const fs::path outside = tmp.path / "outside.bin";

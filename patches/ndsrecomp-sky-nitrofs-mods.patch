@@ -1,5 +1,49 @@
+diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
+index a636a45..835e2eb 100644
+--- a/runner/src/frontend.cpp
++++ b/runner/src/frontend.cpp
+@@ -2416,8 +2416,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+     // Title-owned adaptive widescreen is enabled only for the two verified
+     // PMD Sky revisions. Config-level `adaptive_capability` would require a
+     // single exact game.sha1, which would reject the other region.
+-    const std::string& rom_sha1 = !options.savestate_rom_sha1.empty()
+-        ? options.savestate_rom_sha1 : options.expected_rom_sha1;
++    const std::string& rom_sha1 = !options.title_rom_sha1.empty()
++        ? options.title_rom_sha1
++        : !options.savestate_rom_sha1.empty()
++            ? options.savestate_rom_sha1
++            : options.expected_rom_sha1;
+     const bool pmd_sky_rom =
+         rom_sha1 == "5fa96ca8d8dd6405d6cd2bad73ed68bc73a9d152" ||
+         rom_sha1 == "c838a5adf1ed32d2da8454976e5b1a1aa189c139";
+@@ -2876,8 +2879,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+         apply_single_screen_presentation(presentation, true);
+     }
+     skyrecomp::pmdsky::Region hud_region = skyrecomp::pmdsky::Region::NA;
+-    const std::string& hud_rom_sha1 = !options.savestate_rom_sha1.empty()
+-        ? options.savestate_rom_sha1 : options.expected_rom_sha1;
++    const std::string& hud_rom_sha1 = !options.title_rom_sha1.empty()
++        ? options.title_rom_sha1
++        : !options.savestate_rom_sha1.empty()
++            ? options.savestate_rom_sha1
++            : options.expected_rom_sha1;
+     if (hud_rom_sha1 == "c838a5adf1ed32d2da8454976e5b1a1aa189c139") {
+         hud_region = skyrecomp::pmdsky::Region::EU;
+     }
+diff --git a/runner/src/frontend.h b/runner/src/frontend.h
+index e374915..effaab0 100644
+--- a/runner/src/frontend.h
++++ b/runner/src/frontend.h
+@@ -320,6 +320,7 @@ struct NdsFrontendOptions {
+     std::string savestate_directory;
+     std::string savestate_build_id;
+     std::string savestate_rom_sha1;
++    std::string title_rom_sha1;
+     // Optional launcher-owned settings file. Runtime-only menu changes update
+     // the existing key/value file when the launcher passes this path.
+     std::string runtime_settings_path;
 diff --git a/runner/src/main.cpp b/runner/src/main.cpp
-index 4375eb7..9ac2540 100644
+index 1660d12..ba8c658 100644
 --- a/runner/src/main.cpp
 +++ b/runner/src/main.cpp
 @@ -65,6 +65,7 @@
@@ -10,7 +54,7 @@ index 4375eb7..9ac2540 100644
  #if defined(NDS_HAVE_COMPUTE_RENDERER)
  #include "melonds_compute/ComputeHost.h"
  #endif
-@@ -436,6 +437,8 @@ int main(int argc, char** argv) {
+@@ -443,6 +444,8 @@ int main(int argc, char** argv) {
      std::string cli_diagnostics_dir;
      std::string cli_diagnostics_interval_ms;
      std::string cli_runtime_settings_path;
@@ -19,7 +63,7 @@ index 4375eb7..9ac2540 100644
      // beads-yjp.28: where the Tier-3 coverage manifest lands. Empty means
      // "derive it" (next to the save, else next to the ROM). Written on every
      // exit path, with no flag required, so a player's ordinary session yields
-@@ -522,6 +525,18 @@ int main(int argc, char** argv) {
+@@ -529,6 +532,18 @@ int main(int argc, char** argv) {
              cli_diagnostics_interval_ms = argv[++i];
          } else if (a == "--runtime-settings-path" && i + 1 < argc) {
              cli_runtime_settings_path = argv[++i];
@@ -38,7 +82,7 @@ index 4375eb7..9ac2540 100644
          } else if (a == "--coverage-manifest" && i + 1 < argc) {
              cli_coverage_manifest = argv[++i];
          } else if (a == "--no-coverage-manifest") {
-@@ -705,6 +720,7 @@ int main(int argc, char** argv) {
+@@ -712,6 +727,7 @@ int main(int argc, char** argv) {
                  "[--diagnostics on|off] [--diagnostics-dir dir] "
                  "[--diagnostics-interval-ms ms] "
                  "[--runtime-settings-path FILE] "
@@ -46,7 +90,7 @@ index 4375eb7..9ac2540 100644
                  "[--coverage-manifest out.json|--no-coverage-manifest] "
                  "[--firmware-path firmware.bin] "
                  "[--firmware-state-path mutable-firmware.bin] "
-@@ -784,6 +800,11 @@ int main(int argc, char** argv) {
+@@ -791,6 +807,11 @@ int main(int argc, char** argv) {
                       "--save-path and --no-save cannot be used together\n");
          return 2;
      }
@@ -58,7 +102,7 @@ index 4375eb7..9ac2540 100644
  
      if (config_explicit || std::filesystem::exists(config_path)) {
          std::string config_error;
-@@ -1759,6 +1780,53 @@ int main(int argc, char** argv) {
+@@ -1779,6 +1800,54 @@ int main(int argc, char** argv) {
              return 1;
          }
      }
@@ -109,10 +153,11 @@ index 4375eb7..9ac2540 100644
 +                         conflict.winner_id.c_str());
 +        }
 +    }
++    frontend_options.title_rom_sha1 = rom_sha1;
      std::string execution_error;
      if (!nds_execution_model_select(cli_execution_model, rom_sha1, execution_error)) {
          std::fprintf(stderr, "refusing to start: %s\n", execution_error.c_str());
-@@ -1783,7 +1851,7 @@ int main(int argc, char** argv) {
+@@ -1803,7 +1872,7 @@ int main(int argc, char** argv) {
              : std::filesystem::path(rom_path).filename().string();
      nds_diagnostics_set_identity(rom_sha1.c_str(), rom_name.c_str(),
                                   execution_build_id.c_str());
@@ -121,7 +166,7 @@ index 4375eb7..9ac2540 100644
      nds_arm9_native_prepare_initialize(rom_sha1);
  #if defined(NDS_MPH_SUBMIT_HLE)
      if (mph_submit::initialize(rom_sha1.c_str()))
-@@ -1803,9 +1871,9 @@ int main(int argc, char** argv) {
+@@ -1823,9 +1892,9 @@ int main(int argc, char** argv) {
  #endif
      }
  #endif
@@ -133,7 +178,7 @@ index 4375eb7..9ac2540 100644
          // Measurement escape hatch: savestate identity is build-exact
          // (savestate.cpp load refuses any other build id), which is right for
          // players but makes a cross-build A/B on a pinned state impossible --
-@@ -1821,7 +1889,7 @@ int main(int argc, char** argv) {
+@@ -1841,7 +1910,7 @@ int main(int argc, char** argv) {
              (savestate_id_override && savestate_id_override[0])
                  ? std::string(savestate_id_override) + "-" + nds_execution_model_identity()
                  : execution_build_id;

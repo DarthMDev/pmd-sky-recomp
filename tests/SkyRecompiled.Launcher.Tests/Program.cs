@@ -425,11 +425,31 @@ internal static class Program
         // ImportModFolder success
         var importSrc = Path.Combine(tmp.Path, "import_pack");
         Directory.CreateDirectory(Path.Combine(importSrc, "romfs", "sound"));
-        File.WriteAllText(Path.Combine(importSrc, "mod.toml"), "id = \"sound_mod\"\nname = \"Sound Pack\"\npriority = 75\n");
+        File.WriteAllText(Path.Combine(importSrc, "mod.toml"), "id = \"sound_mod\"\nname = \"Sound Pack\"\npriority = 1_000\nextra.setting = \"x\"\n\"custom=setting\" = \"y\"\n");
         File.WriteAllBytes(Path.Combine(importSrc, "romfs", "sound", "bgm.smd"), new byte[] { 7, 8 });
         var imported = ModManagerService.ImportModFolder(importSrc, modsDir, statePath);
         AssertEqual(imported.Id, "sound_mod", "Imported mod ID");
+        AssertEqual(imported.Priority, 1000, "Underscore separator priority");
         AssertEqual(imported.FileCount, 1, "Imported file count");
+
+        // Dotted key validation + quoted enabled key + folder named "(mods)" is not IsRootError
+        var quotedMod = Path.Combine(tmp.Path, "quoted.toml");
+        File.WriteAllText(quotedMod, "id = \"q\"\n\"enabled\" = false\n");
+        Assert(!ModManagerService.ParseModToml(quotedMod, "q").Enabled, "Quoted enabled key decoded");
+
+        foreach (var badDotted in new[] { ".a = 1\n", "a. = 1\n", "a..b = 1\n" })
+        {
+            var badToml = Path.Combine(tmp.Path, "bad_dotted.toml");
+            File.WriteAllText(badToml, badDotted);
+            AssertThrows<FormatException>(() => ModManagerService.ParseModToml(badToml, "x"), $"Rejects {badDotted.Trim()}");
+        }
+
+        var literalModsFolder = Path.Combine(modsDir, "(mods)");
+        Directory.CreateDirectory(Path.Combine(literalModsFolder, "romfs"));
+        File.WriteAllText(Path.Combine(literalModsFolder, "mod.toml"), "id = \"ok\"\npriority = \"bad\"\n");
+        var withLiteralFolder = ModManagerService.ScanMods(modsDir, statePath);
+        Assert(withLiteralFolder.Issues.Any(i => i.FolderName == "(mods)" && !i.IsRootError),
+            "Invalid mod folder named '(mods)' is not flagged as IsRootError");
     }
 
     private static void TestSaveManagementService()
