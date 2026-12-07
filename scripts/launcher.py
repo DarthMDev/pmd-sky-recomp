@@ -516,6 +516,11 @@ def load_custom_profile(profile_path: Path) -> dict[str, Any]:
     rom_sha1 = doc.get("rom_sha1")
     if not isinstance(rom_sha1, str) or not SHA1_HEX_RE.match(rom_sha1):
         raise ValueError("Custom ASM profile rom_sha1 must be 40 lowercase hex chars.")
+    expected_profile_id = f"custom_{'eu' if doc['region'] == 'EU' else 'us'}_{rom_sha1[:12]}"
+    if profile_id != expected_profile_id:
+        raise ValueError(
+            f"Custom ASM profile_id '{profile_id}' does not match expected '{expected_profile_id}'."
+        )
     exec_sha256 = doc.get("executable_sha256")
     if not isinstance(exec_sha256, str) or not SHA256_HEX_RE.match(exec_sha256):
         raise ValueError("Custom ASM profile executable_sha256 must be 64 lowercase hex chars.")
@@ -570,7 +575,12 @@ def main() -> None:
     parser.add_argument("--reset-rom", action="store_true", help="Prompt to select a new ROM")
     parser.add_argument("--mods-manifest", type=str, default=None, help="Explicit active_mods.json manifest path")
     parser.add_argument("--no-mods", action="store_true", help="Disable NitroFS mod layer mounting for this launch")
-    parser.add_argument("--custom-profile", type=str, default=None, help="Explicit path to a Custom ASM profile.json manifest")
+    parser.add_argument(
+        "--custom-profile",
+        type=str,
+        default=None,
+        help="Explicit path to a Custom ASM profile.json manifest (authorizes executing the profile's runner_path)",
+    )
     parser.add_argument("--check-runner", action="store_true", help="Verify that nds_runner locates and starts with --help")
     args = parser.parse_args()
 

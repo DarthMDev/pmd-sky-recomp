@@ -26,7 +26,7 @@ python3 scripts/build.py \
   --custom-profile-name "My SkyTemple Hack" \
   --register-profile
 
-# 2. Launch with isolated saves & savestates
+# 2. Launch with isolated saves & savestates (authorizes the profile's runner_path)
 python3 scripts/launcher.py \
   --custom-profile build/profiles/custom_us_<hash12>/profile.json
 ```
@@ -52,7 +52,7 @@ Each Custom ASM Profile uses its own deterministic ID (`custom_<us|eu>_<rom_sha1
 | Data | Clean ROM Location | Custom ASM Profile Location |
 |---|---|---|
 | 128 KiB EEPROM Save | `<DataDir>/saves/pmdsky.sav` | `<DataDir>/saves/profiles/<profile_id>/pmdsky.sav` |
-| Savestates | `<DataDir>/savestates/<sha1>/` | `<DataDir>/savestates/profiles/<profile_id>/` |
+| Savestates | `<DataDir>/savestates/<sha1>/` | `<DataDir>/savestates/profiles/<profile_id>/<sha1>/` |
 | Profile Manifest | — | `build/profiles/<profile_id>/profile.json` |
 | Isolated Runner | `build/runner/nds_runner` | `build/runner-<profile_id>/nds_runner` |
 

@@ -32,11 +32,13 @@
                                     IsVisible="{Binding IsProcessing}"/>
                         </StackPanel>
 
+                        <TextBlock Text="{Binding StatusMessage}" FontSize="12" Foreground="#BAC2DE"
+                                   TextAlignment="Center" MaxWidth="580" TextWrapping="Wrap"/>
+
                         <!-- Explicit Custom ASM Profile Opt-In -->
                         <Border Classes="subcard" IsVisible="{Binding IsCustomRomPromptVisible}" MaxWidth="620" Margin="0,8,0,0">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="Custom ASM ROM Detected (Opt-In Required)" FontSize="13" FontWeight="SemiBold" Foreground="#F9E2AF"/>
-                                <TextBlock Text="{Binding StatusMessage}" FontSize="12" Foreground="#BAC2DE" TextWrapping="Wrap"/>
                                 <TextBlock Text="{Binding RomSha1, StringFormat='SHA-1: {0}'}" FontSize="11" Foreground="#7F849C"
                                            FontFamily="JetBrains Mono, Menlo, Consolas, monospace"/>
                                 <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto">

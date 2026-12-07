@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -706,6 +707,51 @@ def scan_thumb_code_seeds(
     return seeds
 
 
+@contextmanager
+def _exclusive_dir_lock(lock_path: Path):
+    """Serialize concurrent readers/writers of an extraction or generation directory."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as lock_file:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                import msvcrt
+                try:
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+            else:
+                import fcntl
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _is_recognized_bank_output_dir(gen_dir: Path) -> bool:
+    """Return True if gen_dir is empty or contains only recognized generated bank artifacts."""
+    if not gen_dir.exists():
+        return True
+    if not gen_dir.is_dir():
+        return False
+    entries = list(gen_dir.iterdir())
+    if not entries:
+        return True
+    if (gen_dir / "profile.json").is_file():
+        return True
+    for entry in entries:
+        if entry.name.startswith("."):
+            continue
+        if entry.is_file() and entry.name.startswith("sky_") and entry.suffix in (".c", ".h"):
+            continue
+        return False
+    return True
+
+
 def _atomic_write_text(path: Path, text: str) -> None:
     """Atomically write UTF-8 text via a temporary sibling file."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1054,6 +1100,7 @@ def prepare_rom(
         if sinit_s != 0 or sinit_e != 0:
             if (
                 sinit_s > sinit_e
+                or sinit_s % 4 != 0
                 or (sinit_e - sinit_s) % 4 != 0
                 or sinit_s < ram_addr
                 or sinit_e > ram_addr + ram_size
@@ -1071,9 +1118,21 @@ def prepare_rom(
                 if (fn_ptr & 1) and ram_addr <= (fn_ptr & ~1) < ram_addr + ram_size:
                     pre_thumb_seeds.append(fn_ptr & ~1)
         pre_ov_arm_hints, pre_ov_th_hints = collect_call_mode_hints(ov_bytes, ram_addr, [])
+        pre_ov_arm_hints |= arm9_hints
+        pre_ov_th_hints |= arm9_th_hints
         _, pre_m0 = classify_func_mode(ram_addr, ov_bytes, ram_addr, [], pre_ov_arm_hints, pre_ov_th_hints)
         if pre_m0 == "thumb":
             pre_thumb_seeds.append(ram_addr)
+        ov_yml = symbols_dir / f"overlay{oid:02d}.yml"
+        if ov_yml.exists():
+            pre_ov_block = load_pmd_block_with_subregions(ov_yml)
+            for sym in pre_ov_block.functions:
+                for raw_a in pick_symbol_addrs(sym, region, []):
+                    ca, mode = classify_func_mode(
+                        raw_a, ov_bytes, ram_addr, [], pre_ov_arm_hints, pre_ov_th_hints
+                    )
+                    if mode == "thumb":
+                        pre_thumb_seeds.append(ca)
         pre_thumb_call_seeds = scan_thumb_code_seeds(
             ov_bytes, ram_addr, text_lim, [], pre_thumb_seeds, f"ov{oid:02d}"
         )
@@ -1618,150 +1677,153 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
-
-    sha1, region, banks = prepare_rom(
-        args.rom,
-        args.symbols_dir,
-        out_dir,
-        allow_custom_rom=args.allow_custom_rom,
-        forced_region=args.region,
-        rom_bytes=rom_snapshot,
-    )
-
-    if not args.audit and not args.compile:
-        return 0
-
-    if not args.recompiler.is_file():
-        print(f"[prepare_rom] ERROR: nds_recompile not found at {args.recompiler}", file=sys.stderr)
-        return 1
-
-    recompiler_sha256 = hashlib.sha256(args.recompiler.read_bytes()).hexdigest()
-    manifest_path = out_dir / "manifest.json"
-    manifest_doc = json.loads(manifest_path.read_text(encoding="utf-8"))
-    compiled_fingerprint = compute_build_fingerprint(
-        sha1,
-        manifest_doc["executable_sha256"],
-        region,
-        args.max_function_bytes,
-        manifest_doc["hooks_mode"],
-        symbols_sha256=manifest_doc.get("symbols_sha256", ""),
-        configs_sha256=manifest_doc.get("configs_sha256", ""),
-        recompiler_sha256=recompiler_sha256,
-    )
-    manifest_doc["recompiler_sha256"] = recompiler_sha256
-    manifest_doc["max_function_bytes"] = args.max_function_bytes
-    manifest_doc["build_fingerprint"] = compiled_fingerprint
-    _atomic_write_text(manifest_path, json.dumps(manifest_doc, indent=2) + "\n")
-
-    mode_label = "Auditing" if args.audit else f"Recompiling -> {gen_dir}"
-    print(f"[prepare_rom] {mode_label} {len(banks)} banks using {args.jobs} threads...")
-
-    if args.audit:
-        failures = 0
-        results: Dict[str, str] = {}
-        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            futs = {
-                pool.submit(
-                    run_recompiler_for_bank,
-                    args.recompiler,
-                    b,
-                    gen_dir,
-                    True,
-                    args.max_function_bytes,
-                ): b
-                for b in banks
-            }
-            for fut in as_completed(futs):
-                bname, rc, log = fut.result()
-                results[bname] = log
-                if rc != 0:
-                    failures += 1
-                    print(f"\n[FAIL] {bname} (exit {rc}):\n{log}", file=sys.stderr)
-
-        for b in banks:
-            log = results[b.bank_name]
-            finder_line = next((ln for ln in log.splitlines() if ln.startswith("[finder] functions=")), "")
-            not_impl = ""
-            if "NOT-IMPLEMENTED ops" in log:
-                after = log.split("NOT-IMPLEMENTED ops", 1)[1].splitlines()[1:3]
-                not_impl = " | not_impl=" + ",".join(s.strip() for s in after if s.strip())
-            print(f"  {b.bank_name:15s}: {finder_line + not_impl}")
-
-        if failures:
-            print(f"[prepare_rom] ERROR: {failures} bank(s) failed.", file=sys.stderr)
-            return 1
-        print(f"[prepare_rom] SUCCESS: All {len(banks)} banks processed cleanly!")
-        return 0
-
-    gen_dir.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=gen_dir.parent, prefix=f".{gen_dir.name}.") as staging_tmp:
-        staging_dir = Path(staging_tmp)
-        failures = 0
-        results = {}
-        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            futs = {
-                pool.submit(
-                    run_recompiler_for_bank,
-                    args.recompiler,
-                    b,
-                    staging_dir,
-                    False,
-                    args.max_function_bytes,
-                ): b
-                for b in banks
-            }
-            for fut in as_completed(futs):
-                bname, rc, log = fut.result()
-                results[bname] = log
-                if rc != 0:
-                    failures += 1
-                    print(f"\n[FAIL] {bname} (exit {rc}):\n{log}", file=sys.stderr)
-
-        for b in banks:
-            log = results[b.bank_name]
-            emit_line = next((ln for ln in log.splitlines() if ln.startswith("[emit] bank ")), "")
-            print(f"  {b.bank_name:15s}: {emit_line}")
-
-        if failures:
-            print(f"[prepare_rom] ERROR: {failures} bank(s) failed.", file=sys.stderr)
+        if not _is_recognized_bank_output_dir(resolved_gen):
+            print(
+                f"[prepare_rom] ERROR: Refusing to overwrite unrecognized non-empty --gen-dir: {resolved_gen}",
+                file=sys.stderr,
+            )
             return 1
 
-        staged_files = sorted(p.name for p in staging_dir.iterdir() if p.is_file())
-        profile_doc = {
-            "schema_version": PROFILE_SCHEMA_VERSION,
-            "translator_version": TRANSLATOR_VERSION,
-            "rom_sha1": sha1,
-            "executable_sha256": manifest_doc["executable_sha256"],
-            "symbols_sha256": manifest_doc.get("symbols_sha256", ""),
-            "configs_sha256": manifest_doc.get("configs_sha256", ""),
-            "build_fingerprint": compiled_fingerprint,
-            "recompiler_sha256": recompiler_sha256,
-            "max_function_bytes": args.max_function_bytes,
-            "region": region,
-            "is_custom_rom": manifest_doc["is_custom_rom"],
-            "game_code": manifest_doc["game_code"],
-            "hooks_mode": manifest_doc["hooks_mode"],
-            "hooks": manifest_doc["hooks"],
-            "has_overlay36": manifest_doc["has_overlay36"],
-            "active_overlays": manifest_doc["active_overlays"],
-            "extra_overlays": manifest_doc["extra_overlays"],
-            "warnings": manifest_doc["warnings"],
-            "bank_count": len(banks),
-            "extracted_dir": str(out_dir.resolve()),
-            "generated_dir": str(gen_dir.resolve()),
-            "generated_files": staged_files,
-        }
-        _atomic_write_text(staging_dir / "profile.json", json.dumps(profile_doc, indent=2) + "\n")
+    out_lock_path = out_dir.parent / f".{out_dir.name}.lock"
+    with _exclusive_dir_lock(out_lock_path):
+        sha1, region, banks = prepare_rom(
+            args.rom,
+            args.symbols_dir,
+            out_dir,
+            allow_custom_rom=args.allow_custom_rom,
+            forced_region=args.region,
+            rom_bytes=rom_snapshot,
+        )
 
-        lock_path = gen_dir.parent / f".{gen_dir.name}.lock"
-        with lock_path.open("a+b") as lock_file:
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-            try:
+        if not args.audit and not args.compile:
+            return 0
+
+        if not args.recompiler.is_file():
+            print(f"[prepare_rom] ERROR: nds_recompile not found at {args.recompiler}", file=sys.stderr)
+            return 1
+
+        recompiler_sha256 = hashlib.sha256(args.recompiler.read_bytes()).hexdigest()
+        manifest_path = out_dir / "manifest.json"
+        manifest_doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+        compiled_fingerprint = compute_build_fingerprint(
+            sha1,
+            manifest_doc["executable_sha256"],
+            region,
+            args.max_function_bytes,
+            manifest_doc["hooks_mode"],
+            symbols_sha256=manifest_doc.get("symbols_sha256", ""),
+            configs_sha256=manifest_doc.get("configs_sha256", ""),
+            recompiler_sha256=recompiler_sha256,
+        )
+        manifest_doc["recompiler_sha256"] = recompiler_sha256
+        manifest_doc["max_function_bytes"] = args.max_function_bytes
+        manifest_doc["build_fingerprint"] = compiled_fingerprint
+        _atomic_write_text(manifest_path, json.dumps(manifest_doc, indent=2) + "\n")
+
+        mode_label = "Auditing" if args.audit else f"Recompiling -> {gen_dir}"
+        print(f"[prepare_rom] {mode_label} {len(banks)} banks using {args.jobs} threads...")
+
+        if args.audit:
+            failures = 0
+            results: Dict[str, str] = {}
+            with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+                futs = {
+                    pool.submit(
+                        run_recompiler_for_bank,
+                        args.recompiler,
+                        b,
+                        gen_dir,
+                        True,
+                        args.max_function_bytes,
+                    ): b
+                    for b in banks
+                }
+                for fut in as_completed(futs):
+                    bname, rc, log = fut.result()
+                    results[bname] = log
+                    if rc != 0:
+                        failures += 1
+                        print(f"\n[FAIL] {bname} (exit {rc}):\n{log}", file=sys.stderr)
+
+            for b in banks:
+                log = results[b.bank_name]
+                finder_line = next((ln for ln in log.splitlines() if ln.startswith("[finder] functions=")), "")
+                not_impl = ""
+                if "NOT-IMPLEMENTED ops" in log:
+                    after = log.split("NOT-IMPLEMENTED ops", 1)[1].splitlines()[1:3]
+                    not_impl = " | not_impl=" + ",".join(s.strip() for s in after if s.strip())
+                print(f"  {b.bank_name:15s}: {finder_line + not_impl}")
+
+            if failures:
+                print(f"[prepare_rom] ERROR: {failures} bank(s) failed.", file=sys.stderr)
+                return 1
+            print(f"[prepare_rom] SUCCESS: All {len(banks)} banks processed cleanly!")
+            return 0
+
+        gen_dir.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=gen_dir.parent, prefix=f".{gen_dir.name}.") as staging_tmp:
+            staging_dir = Path(staging_tmp)
+            failures = 0
+            results = {}
+            with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+                futs = {
+                    pool.submit(
+                        run_recompiler_for_bank,
+                        args.recompiler,
+                        b,
+                        staging_dir,
+                        False,
+                        args.max_function_bytes,
+                    ): b
+                    for b in banks
+                }
+                for fut in as_completed(futs):
+                    bname, rc, log = fut.result()
+                    results[bname] = log
+                    if rc != 0:
+                        failures += 1
+                        print(f"\n[FAIL] {bname} (exit {rc}):\n{log}", file=sys.stderr)
+
+            for b in banks:
+                log = results[b.bank_name]
+                emit_line = next((ln for ln in log.splitlines() if ln.startswith("[emit] bank ")), "")
+                print(f"  {b.bank_name:15s}: {emit_line}")
+
+            if failures:
+                print(f"[prepare_rom] ERROR: {failures} bank(s) failed.", file=sys.stderr)
+                return 1
+
+            staged_files = sorted(p.name for p in staging_dir.iterdir() if p.is_file())
+            profile_doc = {
+                "schema_version": PROFILE_SCHEMA_VERSION,
+                "translator_version": TRANSLATOR_VERSION,
+                "rom_sha1": sha1,
+                "executable_sha256": manifest_doc["executable_sha256"],
+                "symbols_sha256": manifest_doc.get("symbols_sha256", ""),
+                "configs_sha256": manifest_doc.get("configs_sha256", ""),
+                "build_fingerprint": compiled_fingerprint,
+                "recompiler_sha256": recompiler_sha256,
+                "max_function_bytes": args.max_function_bytes,
+                "region": region,
+                "is_custom_rom": manifest_doc["is_custom_rom"],
+                "game_code": manifest_doc["game_code"],
+                "hooks_mode": manifest_doc["hooks_mode"],
+                "hooks": manifest_doc["hooks"],
+                "has_overlay36": manifest_doc["has_overlay36"],
+                "active_overlays": manifest_doc["active_overlays"],
+                "extra_overlays": manifest_doc["extra_overlays"],
+                "warnings": manifest_doc["warnings"],
+                "bank_count": len(banks),
+                "extracted_dir": str(out_dir.resolve()),
+                "generated_dir": str(gen_dir.resolve()),
+                "generated_files": staged_files,
+            }
+            _atomic_write_text(staging_dir / "profile.json", json.dumps(profile_doc, indent=2) + "\n")
+
+            gen_lock_path = gen_dir.parent / f".{gen_dir.name}.lock"
+            with _exclusive_dir_lock(gen_lock_path):
+                if not _is_recognized_bank_output_dir(gen_dir):
+                    raise RuntimeError(f"Refusing to overwrite unrecognized non-empty --gen-dir: {gen_dir}")
                 backup_dir: Optional[Path] = None
                 if gen_dir.exists():
                     backup_dir = gen_dir.parent / f".{gen_dir.name}.bak.{os.getpid()}"
@@ -1776,16 +1838,6 @@ def main() -> int:
                     raise
                 if backup_dir is not None and backup_dir.exists():
                     shutil.rmtree(backup_dir, ignore_errors=True)
-            finally:
-                if os.name == "nt":
-                    import msvcrt
-                    try:
-                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-                    except OSError:
-                        pass
-                else:
-                    import fcntl
-                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
     print(f"[prepare_rom] SUCCESS: All {len(banks)} banks processed cleanly!")
     return 0

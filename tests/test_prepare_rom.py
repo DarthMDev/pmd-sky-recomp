@@ -404,16 +404,18 @@ class TestPrepareRom(unittest.TestCase):
         f_start, _f_end = struct.unpack_from("<II", rom, fat_off + fid * 8)
 
         # Rewrite ov36 in-place (64 bytes):
-        #  +0x00: ARM BLX -> Thumb 0x023A0010
+        #  +0x00: ARM BLX -> Thumb 0x023A001A (distinct from sinit +0x10, 2-byte aligned to exercise H bit)
         #  +0x04: BX lr
-        #  +0x10: Thumb sinit/helper -> Thumb BL -> 0x023A0020; BX lr
+        #  +0x10: Thumb sinit -> Thumb BL -> 0x023A0020; BX lr
+        #  +0x1A: Thumb BLX target -> BX lr
         #  +0x20: Thumb helper -> Thumb BLX -> ARM 0x023A0030; Thumb BLX -> ARM9 0x02000824; BX lr
         #  +0x30: ARM target -> BX lr
         #  +0x3C: sinit table pointing to 0x023A0011 (Thumb)
         ov36 = bytearray(0x40)
-        struct.pack_into("<II", ov36, 0x00, _arm_blx_thumb(ram_addr + 0x00, ram_addr + 0x10), 0xE12FFF1E)
+        struct.pack_into("<II", ov36, 0x00, _arm_blx_thumb(ram_addr + 0x00, ram_addr + 0x1A), 0xE12FFF1E)
         tbl_hw0, tbl_hw1 = _thumb_bl(ram_addr + 0x10, ram_addr + 0x20)
         struct.pack_into("<HHH", ov36, 0x10, tbl_hw0, tbl_hw1, 0x4770)
+        struct.pack_into("<H", ov36, 0x1A, 0x4770)
         tblx_hw0, tblx_hw1 = _thumb_blx_arm(ram_addr + 0x20, ram_addr + 0x30)
         tblx_a9_hw0, tblx_a9_hw1 = _thumb_blx_arm(ram_addr + 0x24, 0x02000824)
         struct.pack_into("<HHHHH", ov36, 0x20, tblx_hw0, tblx_hw1, tblx_a9_hw0, tblx_a9_hw1, 0x4770)
@@ -435,6 +437,7 @@ class TestPrepareRom(unittest.TestCase):
             ov36_bank = next(b for b in banks if b.bank_name == "sky_arm9_ov36_na")
             ov36_toml = ov36_bank.toml_path.read_text(encoding="utf-8")
             self.assertIn("addr = 0x023A0010\nmode = \"thumb\"", ov36_toml)
+            self.assertIn("addr = 0x023A001A\nmode = \"thumb\"", ov36_toml)
             self.assertIn("addr = 0x023A0020\nmode = \"thumb\"", ov36_toml)
             self.assertIn("addr = 0x023A0030\nmode = \"arm\"", ov36_toml)
             arm9_bank = next(b for b in banks if b.bank_name == "sky_arm9_main_na")
@@ -514,6 +517,16 @@ class TestPrepareRom(unittest.TestCase):
                 "bad_arm9_entry_bss",
                 lambda r: struct.pack_into("<I", r, 0x24, 0x02000C00),
                 "outside valid executable ranges",
+            )
+            # Unaligned sinit_s on active overlay
+            def _make_unaligned_sinit(r: bytearray) -> None:
+                r[ov0_start] = 1
+                struct.pack_into("<II", r, ov9_off + 16, 0x022DC002, 0x022DC006)
+
+            expect_failure(
+                "unaligned_sinit",
+                _make_unaligned_sinit,
+                "malformed sinit range",
             )
 
 

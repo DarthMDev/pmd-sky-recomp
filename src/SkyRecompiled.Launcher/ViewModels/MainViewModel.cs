@@ -266,7 +266,11 @@ public partial class MainViewModel : ViewModelBase
         await VerifyAndApplyRomAsync(path, "Verifying remembered ROM...", preservePreviousOnCancel: false);
     }
 
-    private async Task VerifyAndApplyRomAsync(string chosenPath, string startLabel, bool preservePreviousOnCancel)
+    private async Task VerifyAndApplyRomAsync(
+        string chosenPath,
+        string startLabel,
+        bool preservePreviousOnCancel,
+        string? preferredRegion = null)
     {
         _verifyCts?.Cancel();
         _verifyCts?.Dispose();
@@ -286,10 +290,10 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             var info = await RomPreparationService.VerifyRomAsync(chosenPath, progress, cts.Token);
-            if (!cts.IsCancellationRequested)
+            if (!cts.IsCancellationRequested && ReferenceEquals(_verifyCts, cts))
             {
-                string? startupRegion = null;
-                if (!string.IsNullOrEmpty(_preferredStartupProfileId))
+                string? startupRegion = preferredRegion;
+                if (startupRegion == null && !string.IsNullOrEmpty(_preferredStartupProfileId))
                 {
                     startupRegion = _preferredStartupProfileId.StartsWith("custom_eu_", StringComparison.Ordinal)
                         ? "EU"
@@ -511,14 +515,22 @@ public partial class MainViewModel : ViewModelBase
 
             if (string.IsNullOrEmpty(RomPath) && !string.IsNullOrEmpty(registered.RomPath) && File.Exists(registered.RomPath))
             {
-                await VerifyAndApplyRomAsync(registered.RomPath, "Verifying custom ROM from profile...", preservePreviousOnCancel: false);
+                await VerifyAndApplyRomAsync(
+                    registered.RomPath,
+                    "Verifying custom ROM from profile...",
+                    preservePreviousOnCancel: false,
+                    preferredRegion: registered.Region);
                 return;
             }
 
             var currentRomPath = RomPath;
             if (!string.IsNullOrEmpty(currentRomPath) && File.Exists(currentRomPath))
             {
-                await VerifyAndApplyRomAsync(currentRomPath, "Verifying ROM against imported profile...", preservePreviousOnCancel: IsRomValid);
+                await VerifyAndApplyRomAsync(
+                    currentRomPath,
+                    "Verifying ROM against imported profile...",
+                    preservePreviousOnCancel: IsRomValid,
+                    preferredRegion: registered.Region);
             }
             else
             {

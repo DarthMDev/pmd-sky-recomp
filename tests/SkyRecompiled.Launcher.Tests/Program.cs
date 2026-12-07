@@ -592,11 +592,21 @@ internal static class Program
         Assert(!CustomAsmProfileService.TryLoadProfile(tamperedHooksJson, out _, out _),
             "Rejects custom profile with hooks_mode != disabled");
 
-        // 4. Isolated save/savestate paths & --disable-sky-hooks argument forwarding
-        Assert(RomPreparationService.GetProfileSavePath(pid) != RomPreparationService.GetSavesPath(),
-            "Custom ASM save path is isolated from clean save path");
-        Assert(RomPreparationService.GetProfileSavestatesDir(pid) != RomPreparationService.GetSavestatesDir(),
-            "Custom ASM savestate dir is isolated from clean savestate dir");
+        // 4. Isolated save/savestate paths (both NA and EU profiles) & --disable-sky-hooks argument forwarding
+        var naSavePath = RomPreparationService.GetProfileSavePath(pid);
+        var euSavePath = RomPreparationService.GetProfileSavePath(euPid);
+        var naStatesDir = RomPreparationService.GetProfileSavestatesDir(pid);
+        var euStatesDir = RomPreparationService.GetProfileSavestatesDir(euPid);
+        Assert(naSavePath != RomPreparationService.GetSavesPath() && naSavePath.StartsWith(RomPreparationService.GetSavesDir(), StringComparison.Ordinal) && naSavePath.Contains(pid, StringComparison.Ordinal),
+            "NA custom ASM save path is isolated under saves/profiles/<pid>");
+        Assert(euSavePath != RomPreparationService.GetSavesPath() && euSavePath.StartsWith(RomPreparationService.GetSavesDir(), StringComparison.Ordinal) && euSavePath.Contains(euPid, StringComparison.Ordinal),
+            "EU custom ASM save path is isolated under saves/profiles/<euPid>");
+        Assert(naSavePath != euSavePath, "NA and EU custom save paths are distinct");
+        Assert(naStatesDir != RomPreparationService.GetSavestatesDir() && naStatesDir.StartsWith(RomPreparationService.GetSavestatesDir(), StringComparison.Ordinal) && naStatesDir.Contains(pid, StringComparison.Ordinal),
+            "NA custom ASM savestate dir is isolated under savestates/profiles/<pid>");
+        Assert(euStatesDir != RomPreparationService.GetSavestatesDir() && euStatesDir.StartsWith(RomPreparationService.GetSavestatesDir(), StringComparison.Ordinal) && euStatesDir.Contains(euPid, StringComparison.Ordinal),
+            "EU custom ASM savestate dir is isolated under savestates/profiles/<euPid>");
+        Assert(naStatesDir != euStatesDir, "NA and EU custom savestate dirs are distinct");
 
         var launchArgs = RomPreparationService.BuildLaunchArguments(
             "/tmp/console", "/tmp/game.toml", fakeRom,

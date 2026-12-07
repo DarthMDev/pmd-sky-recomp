@@ -196,6 +196,21 @@ class TestLauncher(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "profile_id"):
                 launcher.load_custom_profile(bad_id_path)
 
+            # Mutating ROM byte causes launcher.main() --custom-profile to fail closed without launching runner
+            mutated_rom = bytearray(rom_bytes)
+            mutated_rom[0] ^= 0xFF
+            rom_path.write_bytes(mutated_rom)
+            fake_cfg = root / "game.toml"
+            fake_cfg.write_text("[system]\n", encoding="utf-8")
+            with mock.patch.object(launcher, "find_config_file", return_value=fake_cfg), \
+                 mock.patch.object(launcher, "get_user_data_dir", return_value=root / "user_data"), \
+                 mock.patch.object(launcher.subprocess, "Popen") as mock_popen, \
+                 mock.patch.object(sys, "argv", ["launcher.py", "--custom-profile", str(profile_path)]):
+                with self.assertRaises(SystemExit) as ctx:
+                    launcher.main()
+                self.assertNotEqual(ctx.exception.code, 0)
+                mock_popen.assert_not_called()
+
     def test_csharp_launcher_suite(self) -> None:
         dotnet = shutil.which("dotnet") or (
             "/usr/local/share/dotnet/dotnet" if Path("/usr/local/share/dotnet/dotnet").is_file() else None

@@ -743,6 +743,88 @@ class TestCustomAsmProfilesE2E(unittest.TestCase):
             self.assertIn("[mods] mounted 1 layer(s), 1 file(s) overridden", r1_mod.stderr)
             self.assertEqual(parse_regs(r1_mod.stderr), (0x4D350713, 0x11223344))
 
+    def test_compiled_custom_bank_runner_registers_and_executes_v1(self) -> None:
+        recompiler = resolve_recompiler_path()
+        if recompiler is None or not recompiler.is_file():
+            raise unittest.SkipTest("nds_recompile binary not built yet")
+        if not (REPO_ROOT / "build" / "generated_bios" / "arm9_bios.c").is_file():
+            raise unittest.SkipTest("FreeBIOS generated sources not present")
+        sdl3_sdk: Optional[Path] = None
+        if sys.platform == "win32":
+            env_sdk = os.environ.get("SKY_SDL3_SDK")
+            if not env_sdk or not Path(env_sdk).is_dir():
+                raise unittest.SkipTest("SKY_SDL3_SDK not set on Windows")
+            sdl3_sdk = Path(env_sdk).resolve()
+
+        rom_v1 = build_custom_asm_synthetic_rom(0x11223344, 0x20)
+        v1_sha1 = hashlib.sha1(rom_v1).hexdigest()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            symbols_dir = root / "symbols"
+            write_minimal_symbols(symbols_dir)
+            p_v1 = root / "v1.nds"
+            p_v1.write_bytes(rom_v1)
+            out_v1, gen_v1 = root / "out_v1", root / "gen_v1"
+
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "translator" / "prepare_rom.py"),
+                    "--rom", str(p_v1),
+                    "--symbols-dir", str(symbols_dir),
+                    "--out-dir", str(out_v1),
+                    "--gen-dir", str(gen_v1),
+                    "--allow-custom-rom",
+                    "--region", "NA",
+                    "--compile",
+                    "--recompiler", str(recompiler),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=60,
+            )
+            self.assertEqual(res.returncode, 0, msg=f"{res.stdout}\n{res.stderr}")
+
+            custom_runner_dir = root / "custom_runner"
+            custom_cmake_dir = root / "custom_cmake"
+            runner_bin = build_mod.build_runner(
+                jobs=os.cpu_count() or 4,
+                build_type="Release",
+                region_mode="NA",
+                sdl3_sdk=sdl3_sdk,
+                without_game_banks=False,
+                custom_bank_dir=gen_v1,
+                custom_rom_sha1=v1_sha1,
+                custom_runner_dir=custom_runner_dir,
+                custom_cmake_dir=custom_cmake_dir,
+            )
+            console_dir = root / "console"
+            console_dir.mkdir(parents=True)
+            run_res = subprocess.run(
+                [
+                    str(runner_bin),
+                    str(console_dir),
+                    "120000",
+                    "--boot", "direct",
+                    "--freebios",
+                    "--generated-firmware",
+                    "--no-save",
+                    "--no-coverage-manifest",
+                    "--rom", str(p_v1),
+                    "--disable-sky-hooks",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertEqual(run_res.returncode, 0, msg=run_res.stderr)
+            self.assertIn(f"[dispatch] registered configured title banks for {v1_sha1}", run_res.stderr)
+            m = re.search(r"ARM9:\s+PC=[0-9A-F]+\s+.*?R0=([0-9A-F]{8})\s+R12=([0-9A-F]{8})", run_res.stderr)
+            self.assertIsNotNone(m, msg=run_res.stderr)
+            self.assertEqual((int(m.group(1), 16), int(m.group(2), 16)), (0x42350713, 0x11223344))
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(add_help=False)

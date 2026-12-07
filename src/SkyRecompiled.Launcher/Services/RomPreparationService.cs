@@ -363,29 +363,10 @@ public class RomPreparationService
             if (File.Exists(full)) { foundRunner = full; break; }
         }
 
-        var configCandidates = new List<string>
-        {
-            Path.Combine(appDir, "game.toml"),
-            Path.Combine(appDir, "Resources", "game.toml"),
-            Path.Combine(appDir, "..", "Resources", "game.toml"),
-            Path.Combine(appDir, "config", "game.toml"),
-            Path.Combine(appDir, "..", "config", "game.toml"),
-        };
-        foreach (var anc in ancestors)
-            configCandidates.Add(Path.Combine(anc, "config", "game.toml"));
-
-        string? foundConfig = null;
-        foreach (var c in configCandidates)
-        {
-            var full = Path.GetFullPath(c);
-            if (File.Exists(full)) { foundConfig = full; break; }
-        }
-
         if (foundRunner == null)
             throw new FileNotFoundException($"Could not locate {exeName} engine executable.");
-        if (foundConfig == null)
-            throw new FileNotFoundException("Could not locate game.toml cartridge configuration.");
 
+        var foundConfig = LocateConfigPath(baseDirOverride);
         return (foundRunner, foundConfig);
     }
 

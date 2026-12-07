@@ -236,10 +236,10 @@ public static class CustomAsmProfileService
         {
             if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
                 continue;
-            IEnumerable<string> dirs;
+            List<string> dirs;
             try
             {
-                dirs = Directory.EnumerateDirectories(root);
+                dirs = Directory.EnumerateDirectories(root).ToList();
             }
             catch
             {
@@ -253,10 +253,16 @@ public static class CustomAsmProfileService
                     continue;
                 if (TryLoadProfile(jsonPath, out var profile, out _) && profile != null)
                 {
-                    if (!results.TryGetValue(profile.ProfileId, out var existing) ||
-                        (!existing.IsRunnerAvailable && profile.IsRunnerAvailable))
+                    var candidateLaunchable = profile.IsRunnerAvailable && IsTrustedRunnerPath(profile.RunnerPath, baseDirOverride);
+                    if (!results.TryGetValue(profile.ProfileId, out var existing))
                     {
                         results[profile.ProfileId] = profile;
+                    }
+                    else
+                    {
+                        var existingLaunchable = existing.IsRunnerAvailable && IsTrustedRunnerPath(existing.RunnerPath, baseDirOverride);
+                        if (!existingLaunchable && candidateLaunchable)
+                            results[profile.ProfileId] = profile;
                     }
                 }
             }
@@ -285,6 +291,47 @@ public static class CustomAsmProfileService
                 (normalizedRegion == null || string.Equals(p.Region, normalizedRegion, StringComparison.Ordinal)));
     }
 
+    private static string ResolveRealPath(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var segments = new Stack<string>();
+        var cursor = full;
+        while (!string.IsNullOrEmpty(cursor))
+        {
+            var parent = Path.GetDirectoryName(cursor);
+            if (string.IsNullOrEmpty(parent) || parent == cursor)
+            {
+                segments.Push(cursor);
+                break;
+            }
+            if (Directory.Exists(cursor))
+            {
+                var linkTarget = new DirectoryInfo(cursor).ResolveLinkTarget(returnFinalTarget: true);
+                if (linkTarget != null)
+                {
+                    cursor = Path.GetFullPath(linkTarget.FullName);
+                    continue;
+                }
+            }
+            else if (File.Exists(cursor))
+            {
+                var linkTarget = new FileInfo(cursor).ResolveLinkTarget(returnFinalTarget: true);
+                if (linkTarget != null)
+                {
+                    cursor = Path.GetFullPath(linkTarget.FullName);
+                    continue;
+                }
+            }
+            segments.Push(Path.GetFileName(cursor));
+            cursor = parent;
+        }
+
+        var resolved = segments.Pop();
+        while (segments.Count > 0)
+            resolved = Path.Combine(resolved, segments.Pop());
+        return Path.GetFullPath(resolved);
+    }
+
     public static bool IsTrustedRunnerPath(string runnerPath, string? baseDirOverride = null)
     {
         if (string.IsNullOrWhiteSpace(runnerPath) || !Path.IsPathRooted(runnerPath))
@@ -293,10 +340,7 @@ public static class CustomAsmProfileService
         string fullRunner;
         try
         {
-            fullRunner = Path.GetFullPath(runnerPath);
-            var linkTarget = new FileInfo(fullRunner).ResolveLinkTarget(returnFinalTarget: true);
-            if (linkTarget != null)
-                fullRunner = Path.GetFullPath(linkTarget.FullName);
+            fullRunner = ResolveRealPath(runnerPath);
         }
         catch
         {
@@ -306,13 +350,13 @@ public static class CustomAsmProfileService
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         static bool IsUnderDirectory(string candidatePath, string dirPath, StringComparison cmp)
         {
-            var normalizedDir = Path.GetFullPath(dirPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            var normalizedDir = ResolveRealPath(dirPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                                 + Path.DirectorySeparatorChar;
             return candidatePath.StartsWith(normalizedDir, cmp);
         }
 
         var appDir = string.IsNullOrWhiteSpace(baseDirOverride) ? AppContext.BaseDirectory : baseDirOverride;
-        if (IsUnderDirectory(fullRunner, appDir, comparison))
+        if (Directory.Exists(appDir) && IsUnderDirectory(fullRunner, appDir, comparison))
             return true;
 
         var current = new DirectoryInfo(Path.GetFullPath(appDir));
@@ -321,7 +365,8 @@ public static class CustomAsmProfileService
             var buildDir = Path.Combine(current.FullName, "build");
             if (Directory.Exists(buildDir) && IsUnderDirectory(fullRunner, buildDir, comparison))
             {
-                var rel = Path.GetRelativePath(buildDir, fullRunner);
+                var resolvedBuild = ResolveRealPath(buildDir);
+                var rel = Path.GetRelativePath(resolvedBuild, fullRunner);
                 var firstSegment = rel.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, 2)[0];
                 if (firstSegment.Equals("runner", comparison) || firstSegment.StartsWith("runner-", comparison))
                     return true;

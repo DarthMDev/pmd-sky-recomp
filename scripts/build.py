@@ -18,6 +18,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -216,6 +217,47 @@ def find_rom(rom_arg: str | None) -> Path:
     sys.exit(1)
 
 
+@contextmanager
+def lock_generation_dir(gen_dir: Path):
+    """Acquire an exclusive OS lock matching prepare_rom.py while reading generated banks."""
+    gen_dir.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = gen_dir.parent / f".{gen_dir.name}.lock"
+    with lock_path.open("a+b") as lock_file:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                import msvcrt
+                try:
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+            else:
+                import fcntl
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def has_clean_banks_for_region(build_dir: Path, region_mode: str) -> bool:
+    """Return True if --skip-recompile has complete clean banks without requiring --rom."""
+    us_dir = build_dir / "generated_sky_us"
+    if not us_dir.exists() and (build_dir / "generated_sky_na").exists():
+        us_dir = build_dir / "generated_sky_na"
+    eu_dir = build_dir / "generated_sky_eu"
+    has_us = us_dir.is_dir() and any(us_dir.glob("*_dispatch.c"))
+    has_eu = eu_dir.is_dir() and any(eu_dir.glob("*_dispatch.c"))
+    if region_mode == "NA":
+        return has_us
+    if region_mode == "EU":
+        return has_eu
+    if region_mode == "dual":
+        return has_us and has_eu
+    return has_us or has_eu
 def custom_profile_id(region: str, rom_sha1: str) -> str:
     """Return the deterministic isolated profile identifier for a custom ROM."""
     reg_code = "us" if region in ("NA", "US") else region.lower()
@@ -643,43 +685,52 @@ def main() -> None:
     resolved_rom_path: Path | None = None
 
     if not args.without_game_banks:
-        resolved_rom_path = find_rom(args.rom)
-        custom_rom_sha1, custom_region, is_custom_build, custom_paths = compile_game_banks(
-            resolved_rom_path,
-            recompiler_bin,
-            forced_region=args.region if args.region in ("NA", "EU") else None,
-            allow_custom_rom=args.allow_custom_rom,
-            skip_recompile=args.skip_recompile,
-            jobs=args.jobs,
-        )
+        if args.skip_recompile and not args.allow_custom_rom and args.rom is None and has_clean_banks_for_region(BUILD_DIR, args.region):
+            log("Skipping ROM extraction (clean game banks already present).")
+        else:
+            resolved_rom_path = find_rom(args.rom)
+            custom_rom_sha1, custom_region, is_custom_build, custom_paths = compile_game_banks(
+                resolved_rom_path,
+                recompiler_bin,
+                forced_region=args.region if args.region in ("NA", "EU") else None,
+                allow_custom_rom=args.allow_custom_rom,
+                skip_recompile=args.skip_recompile,
+                jobs=args.jobs,
+            )
 
-    runner_bin = build_runner(
-        args.jobs, args.build_type, region_mode=custom_region if is_custom_build and custom_region else args.region,
-        sdl3_sdk=args.sdl3_sdk, without_game_banks=args.without_game_banks,
-        custom_bank_dir=custom_paths["generated_dir"] if custom_paths else None,
-        custom_rom_sha1=custom_rom_sha1 if is_custom_build else None,
-        custom_runner_dir=custom_paths["runner_dir"] if custom_paths else None,
-        custom_cmake_dir=custom_paths["runner_cmake_dir"] if custom_paths else None,
-    )
-
-    if is_custom_build and custom_paths and resolved_rom_path and custom_rom_sha1 and custom_region:
-        register_dir: Path | None = None
-        if args.profiles_dir is not None:
-            register_dir = args.profiles_dir.expanduser().resolve()
-        elif args.register_profile:
-            register_dir = get_user_profiles_dir()
-        profile_out = write_custom_profile_manifest(
-            custom_paths["profile_json"],
-            resolved_rom_path,
-            runner_bin,
-            custom_paths["extracted_dir"],
-            custom_paths["generated_dir"],
-            custom_region,
-            custom_rom_sha1,
-            custom_profile_name=args.custom_profile_name,
-            register_profiles_dir=register_dir,
+    if is_custom_build and custom_paths:
+        with lock_generation_dir(custom_paths["generated_dir"]):
+            runner_bin = build_runner(
+                args.jobs, args.build_type, region_mode=custom_region or args.region,
+                sdl3_sdk=args.sdl3_sdk, without_game_banks=False,
+                custom_bank_dir=custom_paths["generated_dir"],
+                custom_rom_sha1=custom_rom_sha1,
+                custom_runner_dir=custom_paths["runner_dir"],
+                custom_cmake_dir=custom_paths["runner_cmake_dir"],
+            )
+            if resolved_rom_path and custom_rom_sha1 and custom_region:
+                register_dir: Path | None = None
+                if args.profiles_dir is not None:
+                    register_dir = args.profiles_dir.expanduser().resolve()
+                elif args.register_profile:
+                    register_dir = get_user_profiles_dir()
+                profile_out = write_custom_profile_manifest(
+                    custom_paths["profile_json"],
+                    resolved_rom_path,
+                    runner_bin,
+                    custom_paths["extracted_dir"],
+                    custom_paths["generated_dir"],
+                    custom_region,
+                    custom_rom_sha1,
+                    custom_profile_name=args.custom_profile_name,
+                    register_profiles_dir=register_dir,
+                )
+                log(f"Custom ASM profile ready: {profile_out}")
+    else:
+        runner_bin = build_runner(
+            args.jobs, args.build_type, region_mode=args.region,
+            sdl3_sdk=args.sdl3_sdk, without_game_banks=args.without_game_banks,
         )
-        log(f"Custom ASM profile ready: {profile_out}")
 
     if not args.without_game_banks and not is_custom_build and (args.package or platform.system() == "Darwin"):
         log("Packaging macOS application bundle...")
