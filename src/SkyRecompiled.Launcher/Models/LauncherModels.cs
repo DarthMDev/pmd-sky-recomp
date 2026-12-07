@@ -4,7 +4,38 @@ using System.Collections.Generic;
 namespace SkyRecompiled.Launcher.Models;
 
 /// <summary>Result of validating a Nintendo DS Explorers of Sky cartridge dump.</summary>
-public sealed record RomInfo(string Path, string Region, string Sha1, bool IsValid, long SizeBytes = 0);
+public sealed record RomInfo(
+    string Path,
+    string Region,
+    string Sha1,
+    bool IsValid,
+    long SizeBytes = 0,
+    bool IsCustomAsm = false,
+    string? CustomProfileId = null);
+
+/// <summary>Validated Custom ASM profile metadata built for a SkyTemple/hacked ROM.</summary>
+public sealed record CustomAsmProfile(
+    string ProfileId,
+    string Name,
+    string RomPath,
+    string RomSha1,
+    string ExecutableSha256,
+    string BuildFingerprint,
+    string Region,
+    string HooksMode,
+    bool HasOverlay36,
+    int BankCount,
+    string RunnerPath,
+    string ProfileJsonPath,
+    string BuiltUtc,
+    IReadOnlyList<string> Warnings,
+    bool IsRunnerAvailable);
+
+/// <summary>Result of building or importing a Custom ASM profile.</summary>
+public sealed record CustomAsmBuildResult(
+    bool Succeeded,
+    CustomAsmProfile? Profile,
+    string Message);
 
 /// <summary>
 /// User-configurable graphics, audio, and input settings synchronized with

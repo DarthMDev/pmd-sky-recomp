@@ -22,6 +22,7 @@ internal static class Program
         RunSync("SkySettingsService.RoundTripAndClamping", TestSkySettingsService);
         RunSync("ModManagerService.DiscoveryPrecedenceAndSafety", TestModManagerService);
         RunSync("SaveManagementService.InspectBackupAndRestore", TestSaveManagementService);
+        RunSync("CustomAsmProfileService.ValidationDiscoveryAndIsolation", () => TestCustomAsmProfileServiceAsync().GetAwaiter().GetResult());
 
         Console.WriteLine($"[LauncherTests] Summary: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;
@@ -499,5 +500,94 @@ internal static class Program
         AssertThrows<InvalidDataException>(
             () => SaveManagementService.RestoreBackup(corruptBackup, savesDir),
             "Refuse corrupted non-128KiB save restore");
+    }
+
+    private static async Task TestCustomAsmProfileServiceAsync()
+    {
+        using var tmp = new TempDir();
+        var profilesDir = Path.Combine(tmp.Path, "profiles");
+        var sourceDir = Path.Combine(tmp.Path, "src_profile");
+        Directory.CreateDirectory(sourceDir);
+
+        var fakeRom = Path.Combine(tmp.Path, "hack.nds");
+        var romBytes = Enumerable.Repeat((byte)0x3C, 64 * 1024).ToArray();
+        await File.WriteAllBytesAsync(fakeRom, romBytes);
+        var romSha1 = Convert.ToHexString(SHA1.HashData(romBytes)).ToLowerInvariant();
+        var pid = $"custom_us_{romSha1[..12]}";
+
+        var fakeRunner = Path.Combine(tmp.Path, "custom_runner");
+        await File.WriteAllBytesAsync(fakeRunner, new byte[] { 1, 2, 3, 4 });
+
+        var execSha = new string('a', 64);
+        var buildFp = new string('b', 64);
+        string MakeProfileJson(string id, string hooksMode, string runnerPath, bool hasOv36 = true) =>
+            $$"""
+            {
+              "schema_version": 1,
+              "translator_version": "sky-asm-translator-v1",
+              "profile_id": "{{id}}",
+              "name": "Test Custom ASM Hack",
+              "rom_path": "{{fakeRom.Replace("\\", "\\\\")}}",
+              "rom_sha1": "{{romSha1}}",
+              "executable_sha256": "{{execSha}}",
+              "build_fingerprint": "{{buildFp}}",
+              "region": "NA",
+              "is_custom_rom": true,
+              "hooks_mode": "{{hooksMode}}",
+              "has_overlay36": {{(hasOv36 ? "true" : "false")}},
+              "bank_count": 35,
+              "runner_path": "{{runnerPath.Replace("\\", "\\\\")}}",
+              "built_utc": "2026-12-07T00:00:00Z"
+            }
+            """;
+
+        // 1. Valid registration & discovery by ROM SHA-1
+        var validJson = Path.Combine(sourceDir, "profile.json");
+        await File.WriteAllTextAsync(validJson, MakeProfileJson(pid, "disabled", fakeRunner));
+        var registered = CustomAsmProfileService.RegisterProfile(validJson, profilesDir);
+        AssertEqual(registered.ProfileId, pid, "Registered profile ID");
+        Assert(registered.IsRunnerAvailable, "Registered custom runner exists");
+        Assert(registered.HasOverlay36, "Overlay 36 flag preserved");
+
+        var found = CustomAsmProfileService.FindProfileByRomSha1(romSha1, profilesDir, tmp.Path);
+        Assert(found != null && found.ProfileId == pid, "FindProfileByRomSha1 matches custom ROM");
+
+        // 2. Launch validation passes for unmodified custom ROM, fails closed when ROM changes on disk
+        var (ok1, err1) = await CustomAsmProfileService.ValidateCustomLaunchAsync(fakeRom, registered);
+        Assert(ok1 && string.IsNullOrEmpty(err1), "ValidateCustomLaunchAsync accepts matching custom ROM");
+
+        var modifiedRom = (byte[])romBytes.Clone();
+        modifiedRom[0] ^= 0xFF;
+        await File.WriteAllBytesAsync(fakeRom, modifiedRom);
+        var (okMismatch, errMismatch) = await CustomAsmProfileService.ValidateCustomLaunchAsync(fakeRom, registered);
+        Assert(!okMismatch && errMismatch.Contains("mismatch", StringComparison.OrdinalIgnoreCase),
+            "ValidateCustomLaunchAsync rejects stale profile after ROM bytes change");
+        await File.WriteAllBytesAsync(fakeRom, romBytes);
+
+        // 3. Reject traversal profile IDs and tampered hooks_mode != "disabled"
+        var badIdJson = Path.Combine(sourceDir, "bad_id.json");
+        await File.WriteAllTextAsync(badIdJson, MakeProfileJson("../escape", "disabled", fakeRunner));
+        Assert(!CustomAsmProfileService.TryLoadProfile(badIdJson, out _, out _), "Rejects path traversal profile_id");
+
+        var tamperedHooksJson = Path.Combine(sourceDir, "bad_hooks.json");
+        await File.WriteAllTextAsync(tamperedHooksJson, MakeProfileJson(pid, "full", fakeRunner));
+        Assert(!CustomAsmProfileService.TryLoadProfile(tamperedHooksJson, out _, out _),
+            "Rejects custom profile with hooks_mode != disabled");
+
+        // 4. Isolated save/savestate paths & --disable-sky-hooks argument forwarding
+        Assert(RomPreparationService.GetProfileSavePath(pid) != RomPreparationService.GetSavesPath(),
+            "Custom ASM save path is isolated from clean save path");
+        Assert(RomPreparationService.GetProfileSavestatesDir(pid) != RomPreparationService.GetSavestatesDir(),
+            "Custom ASM savestate dir is isolated from clean savestate dir");
+
+        var launchArgs = RomPreparationService.BuildLaunchArguments(
+            "/tmp/console", "/tmp/game.toml", fakeRom,
+            RomPreparationService.GetProfileSavePath(pid),
+            RomPreparationService.GetProfileSavestatesDir(pid),
+            "/tmp/sky_settings.toml",
+            modsManifestPath: "/tmp/active_mods.json",
+            disableSkyHooks: true);
+        Assert(launchArgs.Contains("--disable-sky-hooks"), "Launch arguments include --disable-sky-hooks");
+        Assert(launchArgs.Contains("--mods-manifest"), "NitroFS mods coexist with custom ASM launch args");
     }
 }

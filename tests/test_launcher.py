@@ -141,6 +141,61 @@ class TestLauncher(unittest.TestCase):
             )
             self.assertEqual(modded_cmd[-2:], ["--mods-manifest", str(manifest)])
 
+            custom_cmd = launcher.build_runner_command(
+                Path("/bin/custom_runner"),
+                Path("/cfg/game.toml"),
+                user_dir / "console",
+                "/roms/hack.nds",
+                user_dir / "saves" / "profiles" / "custom_us_0123456789ab" / "pmdsky.sav",
+                user_dir / "savestates" / "profiles" / "custom_us_0123456789ab",
+                user_dir / "sky_settings.toml",
+                mods_manifest=manifest,
+                disable_sky_hooks=True,
+            )
+            self.assertEqual(custom_cmd[-3:], ["--mods-manifest", str(manifest), "--disable-sky-hooks"])
+
+    def test_load_custom_profile_validation_and_mismatch_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            rom_path = root / "hack.nds"
+            rom_bytes = b"CUSTOM_ASM_TEST" * 1024
+            rom_path.write_bytes(rom_bytes)
+            rom_sha1 = hashlib.sha1(rom_bytes).hexdigest()
+            runner_path = root / "custom_nds_runner"
+            runner_path.write_bytes(b"runner")
+
+            profile_path = root / "profile.json"
+            base_doc = {
+                "schema_version": 1,
+                "profile_id": f"custom_us_{rom_sha1[:12]}",
+                "region": "NA",
+                "is_custom_rom": True,
+                "rom_path": str(rom_path),
+                "rom_sha1": rom_sha1,
+                "executable_sha256": "a" * 64,
+                "build_fingerprint": "b" * 64,
+                "hooks_mode": "disabled",
+                "runner_path": str(runner_path),
+            }
+            profile_path.write_text(json.dumps(base_doc), encoding="utf-8")
+            loaded = launcher.load_custom_profile(profile_path)
+            self.assertEqual(loaded["profile_id"], base_doc["profile_id"])
+            self.assertEqual(launcher.compute_file_sha1(str(rom_path)), rom_sha1)
+
+            # Reject tampered hooks_mode != "disabled"
+            bad_hooks = {**base_doc, "hooks_mode": "full"}
+            bad_hooks_path = root / "bad_hooks.json"
+            bad_hooks_path.write_text(json.dumps(bad_hooks), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "hooks_mode"):
+                launcher.load_custom_profile(bad_hooks_path)
+
+            # Reject traversal profile_id
+            bad_id = {**base_doc, "profile_id": "../escape"}
+            bad_id_path = root / "bad_id.json"
+            bad_id_path.write_text(json.dumps(bad_id), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "profile_id"):
+                launcher.load_custom_profile(bad_id_path)
+
     def test_csharp_launcher_suite(self) -> None:
         dotnet = shutil.which("dotnet") or (
             "/usr/local/share/dotnet/dotnet" if Path("/usr/local/share/dotnet/dotnet").is_file() else None

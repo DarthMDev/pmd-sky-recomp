@@ -52,6 +52,22 @@ public class RomPreparationService
     public static string GetSavesDir() => Path.Combine(GetUserStorageDir(), "saves");
     public static string GetSavesPath() => Path.Combine(GetSavesDir(), "pmdsky.sav");
     public static string GetSavestatesDir() => Path.Combine(GetUserStorageDir(), "savestates");
+    public static string GetProfilesDir() => Path.Combine(GetUserStorageDir(), "profiles");
+    public static string GetProfileSavesDir(string profileId)
+    {
+        if (!CustomAsmProfileService.IsValidProfileId(profileId))
+            throw new ArgumentException("Invalid custom ASM profile ID.", nameof(profileId));
+        return Path.Combine(GetSavesDir(), "profiles", profileId);
+    }
+
+    public static string GetProfileSavePath(string profileId) => Path.Combine(GetProfileSavesDir(profileId), "pmdsky.sav");
+
+    public static string GetProfileSavestatesDir(string profileId)
+    {
+        if (!CustomAsmProfileService.IsValidProfileId(profileId))
+            throw new ArgumentException("Invalid custom ASM profile ID.", nameof(profileId));
+        return Path.Combine(GetSavestatesDir(), "profiles", profileId);
+    }
     public static string GetConsoleDir() => Path.Combine(GetUserStorageDir(), "console");
     public static string GetModsDir() => Path.Combine(GetUserStorageDir(), "mods");
     public static string GetModStatePath() => Path.Combine(GetUserStorageDir(), "mods_state.json");
@@ -258,6 +274,37 @@ public class RomPreparationService
         return new RomInfo(path, "Unsupported / Modified", hashHex, false, totalBytes);
     }
 
+    public static string LocateConfigPath(string? baseDirOverride = null)
+    {
+        var appDir = string.IsNullOrWhiteSpace(baseDirOverride) ? AppContext.BaseDirectory : baseDirOverride;
+        var ancestors = new List<string>();
+        var parent = new DirectoryInfo(Path.GetFullPath(appDir)).Parent;
+        for (int depth = 0; depth < 8 && parent != null; depth++)
+        {
+            ancestors.Add(parent.FullName);
+            parent = parent.Parent;
+        }
+
+        var configCandidates = new List<string>
+        {
+            Path.Combine(appDir, "game.toml"),
+            Path.Combine(appDir, "Resources", "game.toml"),
+            Path.Combine(appDir, "..", "Resources", "game.toml"),
+            Path.Combine(appDir, "config", "game.toml"),
+            Path.Combine(appDir, "..", "config", "game.toml"),
+        };
+        foreach (var anc in ancestors)
+            configCandidates.Add(Path.Combine(anc, "config", "game.toml"));
+
+        foreach (var c in configCandidates)
+        {
+            var full = Path.GetFullPath(c);
+            if (File.Exists(full))
+                return full;
+        }
+        throw new FileNotFoundException("Could not locate game.toml cartridge configuration.");
+    }
+
     public static (string RunnerPath, string ConfigPath) LocateEngineBinaries(string? baseDirOverride = null)
     {
         var exeName = OperatingSystem.IsWindows() ? "nds_runner.exe" : "nds_runner";
@@ -391,7 +438,8 @@ public class RomPreparationService
         string savePath,
         string savestateDir,
         string skySettingsPath,
-        string? modsManifestPath = null)
+        string? modsManifestPath = null,
+        bool disableSkyHooks = false)
     {
         var args = new List<string>
         {
@@ -414,16 +462,40 @@ public class RomPreparationService
             args.Add("--mods-manifest");
             args.Add(modsManifestPath);
         }
+        if (disableSkyHooks)
+        {
+            args.Add("--disable-sky-hooks");
+        }
         return args;
     }
 
-    public static Process LaunchGame(string romPath, Action<string>? onLogLine = null, string? modsManifestPath = null)
+    public static Process LaunchGame(
+        string romPath,
+        Action<string>? onLogLine = null,
+        string? modsManifestPath = null,
+        string? runnerPathOverride = null,
+        string? savePathOverride = null,
+        string? savestateDirOverride = null,
+        bool disableSkyHooks = false)
     {
-        var (runnerBin, configPath) = LocateEngineBinaries();
-        var savePath = GetSavesPath();
+        string runnerBin;
+        string configPath;
+        if (!string.IsNullOrWhiteSpace(runnerPathOverride))
+        {
+            runnerBin = Path.GetFullPath(runnerPathOverride);
+            if (!File.Exists(runnerBin))
+                throw new FileNotFoundException($"Custom ASM runner executable was not found at '{runnerBin}'.", runnerBin);
+            configPath = LocateConfigPath();
+        }
+        else
+        {
+            (runnerBin, configPath) = LocateEngineBinaries();
+        }
+
+        var savePath = string.IsNullOrWhiteSpace(savePathOverride) ? GetSavesPath() : savePathOverride;
         var consoleDir = GetConsoleDir();
         var userDir = GetUserStorageDir();
-        var savestateDir = GetSavestatesDir();
+        var savestateDir = string.IsNullOrWhiteSpace(savestateDirOverride) ? GetSavestatesDir() : savestateDirOverride;
 
         Directory.CreateDirectory(Path.GetDirectoryName(savePath)!);
         Directory.CreateDirectory(consoleDir);
@@ -440,7 +512,7 @@ public class RomPreparationService
             RedirectStandardError = true,
         };
         foreach (var arg in BuildLaunchArguments(
-            consoleDir, configPath, romPath, savePath, savestateDir, skySettingsPath, modsManifestPath))
+            consoleDir, configPath, romPath, savePath, savestateDir, skySettingsPath, modsManifestPath, disableSkyHooks))
         {
             psi.ArgumentList.Add(arg);
         }

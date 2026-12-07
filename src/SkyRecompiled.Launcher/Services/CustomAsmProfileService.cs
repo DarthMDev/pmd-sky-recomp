@@ -1,0 +1,490 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using SkyRecompiled.Launcher.Models;
+
+namespace SkyRecompiled.Launcher.Services;
+
+/// <summary>
+/// Discovers, validates, registers, and builds isolated Custom ASM profiles
+/// (e.g., SkyTemple ARM9 / overlay / overlay-36 hacks).
+/// </summary>
+public static class CustomAsmProfileService
+{
+    public const int ExpectedSchemaVersion = 1;
+
+    private static readonly Regex ProfileIdPattern =
+        new("^[a-z0-9][a-z0-9_-]{0,63}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex LowerHexPattern =
+        new("^[0-9a-f]+$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    public static bool IsValidProfileId(string? profileId)
+        => !string.IsNullOrWhiteSpace(profileId) && ProfileIdPattern.IsMatch(profileId);
+
+    public static bool IsValidHex(string? value, int expectedLength)
+        => !string.IsNullOrEmpty(value)
+           && value.Length == expectedLength
+           && LowerHexPattern.IsMatch(value);
+
+    public static string? NormalizeRegion(string? region)
+    {
+        if (string.IsNullOrWhiteSpace(region))
+            return null;
+        var upper = region.Trim().ToUpperInvariant();
+        return upper switch
+        {
+            "NA" or "US" => "NA",
+            "EU" => "EU",
+            _ => null,
+        };
+    }
+
+    public static bool TryLoadProfile(
+        string profileJsonPath,
+        out CustomAsmProfile? profile,
+        out string? error)
+    {
+        profile = null;
+        if (string.IsNullOrWhiteSpace(profileJsonPath) || !File.Exists(profileJsonPath))
+        {
+            error = "Custom ASM profile file does not exist.";
+            return false;
+        }
+
+        try
+        {
+            var jsonText = File.ReadAllText(profileJsonPath);
+            return TryParseProfileJson(jsonText, profileJsonPath, out profile, out error);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            error = $"Unable to read custom profile: {ex.Message}";
+            return false;
+        }
+    }
+
+    public static bool TryParseProfileJson(
+        string jsonText,
+        string profileJsonPath,
+        out CustomAsmProfile? profile,
+        out string? error)
+    {
+        profile = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(jsonText);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                error = "Profile JSON root must be an object.";
+                return false;
+            }
+
+            if (!root.TryGetProperty("schema_version", out var schemaProp) ||
+                schemaProp.ValueKind != JsonValueKind.Number ||
+                !schemaProp.TryGetInt32(out var schemaVersion) ||
+                schemaVersion != ExpectedSchemaVersion)
+            {
+                error = $"Unsupported custom profile schema_version (expected {ExpectedSchemaVersion}).";
+                return false;
+            }
+
+            var profileId = TryGetString(root, "profile_id");
+            if (!IsValidProfileId(profileId))
+            {
+                error = "Invalid custom profile_id (must match ^[a-z0-9][a-z0-9_-]{0,63}$).";
+                return false;
+            }
+
+            var region = NormalizeRegion(TryGetString(root, "region"));
+            if (region == null)
+            {
+                error = "Custom profile region must be NA or EU.";
+                return false;
+            }
+
+            if (!root.TryGetProperty("is_custom_rom", out var customProp) ||
+                customProp.ValueKind != JsonValueKind.True)
+            {
+                error = "Profile is_custom_rom must be true.";
+                return false;
+            }
+
+            var romSha1 = TryGetString(root, "rom_sha1");
+            if (!IsValidHex(romSha1, 40))
+            {
+                error = "Profile rom_sha1 must be a 40-character lowercase hex SHA-1.";
+                return false;
+            }
+
+            var execSha256 = TryGetString(root, "executable_sha256");
+            if (!IsValidHex(execSha256, 64))
+            {
+                error = "Profile executable_sha256 must be a 64-character lowercase hex SHA-256.";
+                return false;
+            }
+
+            var buildFingerprint = TryGetString(root, "build_fingerprint");
+            if (!IsValidHex(buildFingerprint, 64))
+            {
+                error = "Profile build_fingerprint must be a 64-character lowercase hex SHA-256.";
+                return false;
+            }
+
+            var hooksMode = TryGetString(root, "hooks_mode");
+            if (!string.Equals(hooksMode, "disabled", StringComparison.Ordinal))
+            {
+                error = "Custom ASM profiles must enforce hooks_mode = \"disabled\".";
+                return false;
+            }
+
+            var runnerPath = TryGetString(root, "runner_path");
+            if (string.IsNullOrWhiteSpace(runnerPath) || !Path.IsPathRooted(runnerPath))
+            {
+                error = "Profile runner_path must be a non-empty absolute path.";
+                return false;
+            }
+
+            var name = TryGetString(root, "name");
+            if (string.IsNullOrWhiteSpace(name))
+                name = profileId!;
+
+            var romPath = TryGetString(root, "rom_path") ?? string.Empty;
+            var builtUtc = TryGetString(root, "built_utc") ?? string.Empty;
+            var hasOverlay36 = root.TryGetProperty("has_overlay36", out var ov36Prop) &&
+                               ov36Prop.ValueKind == JsonValueKind.True;
+            int bankCount = 0;
+            if (root.TryGetProperty("bank_count", out var bcProp) && bcProp.ValueKind == JsonValueKind.Number)
+                bcProp.TryGetInt32(out bankCount);
+
+            var warnings = new List<string>();
+            if (root.TryGetProperty("warnings", out var warnProp) && warnProp.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in warnProp.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String)
+                    {
+                        var text = item.GetString();
+                        if (!string.IsNullOrWhiteSpace(text))
+                            warnings.Add(text);
+                    }
+                }
+            }
+
+            profile = new CustomAsmProfile(
+                ProfileId: profileId!,
+                Name: name,
+                RomPath: romPath,
+                RomSha1: romSha1!,
+                ExecutableSha256: execSha256!,
+                BuildFingerprint: buildFingerprint!,
+                Region: region,
+                HooksMode: hooksMode!,
+                HasOverlay36: hasOverlay36,
+                BankCount: bankCount,
+                RunnerPath: Path.GetFullPath(runnerPath),
+                ProfileJsonPath: Path.GetFullPath(profileJsonPath),
+                BuiltUtc: builtUtc,
+                Warnings: warnings,
+                IsRunnerAvailable: File.Exists(runnerPath));
+            error = null;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+        {
+            error = $"Unable to read custom profile: {ex.Message}";
+            return false;
+        }
+    }
+
+    public static IReadOnlyList<CustomAsmProfile> ListProfiles(
+        string? profilesDir = null,
+        string? baseDirOverride = null)
+    {
+        var results = new Dictionary<string, CustomAsmProfile>(StringComparer.Ordinal);
+        var roots = new List<string>
+        {
+            profilesDir ?? RomPreparationService.GetProfilesDir(),
+        };
+
+        var appDir = string.IsNullOrWhiteSpace(baseDirOverride) ? AppContext.BaseDirectory : baseDirOverride;
+        var parent = new DirectoryInfo(Path.GetFullPath(appDir));
+        for (int depth = 0; depth < 8 && parent != null; depth++)
+        {
+            var candidate = Path.Combine(parent.FullName, "build", "profiles");
+            if (Directory.Exists(candidate))
+                roots.Add(candidate);
+            parent = parent.Parent;
+        }
+
+        foreach (var root in roots)
+        {
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+                continue;
+            IEnumerable<string> dirs;
+            try
+            {
+                dirs = Directory.EnumerateDirectories(root);
+            }
+            catch
+            {
+                continue;
+            }
+
+            foreach (var dir in dirs.OrderBy(d => d, StringComparer.Ordinal))
+            {
+                var jsonPath = Path.Combine(dir, "profile.json");
+                if (!File.Exists(jsonPath))
+                    continue;
+                if (TryLoadProfile(jsonPath, out var profile, out _) && profile != null)
+                {
+                    if (!results.TryGetValue(profile.ProfileId, out var existing) ||
+                        (!existing.IsRunnerAvailable && profile.IsRunnerAvailable))
+                    {
+                        results[profile.ProfileId] = profile;
+                    }
+                }
+            }
+        }
+
+        return results.Values
+            .OrderByDescending(p => p.IsRunnerAvailable)
+            .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    public static CustomAsmProfile? FindProfileByRomSha1(
+        string romSha1,
+        string? profilesDir = null,
+        string? baseDirOverride = null)
+    {
+        if (!IsValidHex(romSha1?.ToLowerInvariant(), 40))
+            return null;
+
+        var normalizedSha = romSha1!.ToLowerInvariant();
+        return ListProfiles(profilesDir, baseDirOverride)
+            .FirstOrDefault(p => string.Equals(p.RomSha1, normalizedSha, StringComparison.Ordinal));
+    }
+
+    public static CustomAsmProfile RegisterProfile(string sourceProfileJsonPath, string? profilesDir = null)
+    {
+        if (string.IsNullOrWhiteSpace(sourceProfileJsonPath) || !File.Exists(sourceProfileJsonPath))
+            throw new FileNotFoundException("Custom ASM profile file does not exist.", sourceProfileJsonPath);
+
+        var content = File.ReadAllText(sourceProfileJsonPath);
+        if (!TryParseProfileJson(content, sourceProfileJsonPath, out var parsed, out var err) || parsed == null)
+            throw new InvalidDataException(err ?? "Invalid custom ASM profile JSON.");
+
+        var targetRoot = profilesDir ?? RomPreparationService.GetProfilesDir();
+        var destDir = Path.Combine(targetRoot, parsed.ProfileId);
+        Directory.CreateDirectory(destDir);
+        var destPath = Path.Combine(destDir, "profile.json");
+
+        var tmpPath = Path.Combine(destDir, $".profile.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllText(tmpPath, content);
+            File.Move(tmpPath, destPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tmpPath))
+                File.Delete(tmpPath);
+        }
+
+        if (!TryParseProfileJson(content, destPath, out var registered, out var loadErr) || registered == null)
+            throw new InvalidDataException(loadErr ?? "Failed to reload registered custom profile.");
+        return registered;
+    }
+
+    public static bool TryLocateBuildScript(out string? buildScriptPath, string? baseDirOverride = null)
+    {
+        var appDir = string.IsNullOrWhiteSpace(baseDirOverride) ? AppContext.BaseDirectory : baseDirOverride;
+        var current = new DirectoryInfo(Path.GetFullPath(appDir));
+        for (int depth = 0; depth < 9 && current != null; depth++)
+        {
+            var candidate = Path.Combine(current.FullName, "scripts", "build.py");
+            if (File.Exists(candidate))
+            {
+                buildScriptPath = candidate;
+                return true;
+            }
+            current = current.Parent;
+        }
+        buildScriptPath = null;
+        return false;
+    }
+
+    public static async Task<(bool Ok, string Error)> ValidateCustomLaunchAsync(
+        string romPath,
+        CustomAsmProfile profile,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(romPath) || !File.Exists(romPath))
+            return (false, "Selected custom ROM file no longer exists on disk.");
+
+        if (!IsValidProfileId(profile.ProfileId))
+            return (false, "Invalid custom ASM profile identifier.");
+
+        if (!File.Exists(profile.RunnerPath))
+            return (false, $"Custom ASM runner executable is missing at '{profile.RunnerPath}'. Rebuild the custom profile before launching.");
+
+        if (!string.Equals(profile.HooksMode, "disabled", StringComparison.Ordinal))
+            return (false, "Refusing to launch custom ASM profile without hooks_mode = \"disabled\".");
+
+        var info = await RomPreparationService.VerifyRomAsync(romPath, ct: ct);
+        if (!string.Equals(info.Sha1, profile.RomSha1, StringComparison.OrdinalIgnoreCase))
+        {
+            return (false, $"Custom ROM SHA-1 mismatch (file changed on disk to {info.Sha1}, profile expects {profile.RomSha1}). Rebuild the custom ASM profile.");
+        }
+
+        return (true, string.Empty);
+    }
+
+    public static async Task<CustomAsmBuildResult> BuildCustomProfileAsync(
+        string romPath,
+        string region,
+        string? profileName = null,
+        Action<string>? onLogLine = null,
+        string? profilesDir = null,
+        string? baseDirOverride = null,
+        CancellationToken ct = default)
+    {
+        var normalizedRegion = NormalizeRegion(region);
+        if (normalizedRegion == null)
+            return new CustomAsmBuildResult(false, null, "Region must be NA or EU.");
+
+        if (string.IsNullOrWhiteSpace(romPath) || !File.Exists(romPath))
+            return new CustomAsmBuildResult(false, null, "Selected ROM file does not exist.");
+
+        if (!TryLocateBuildScript(out var buildScript, baseDirOverride) || buildScript == null)
+        {
+            return new CustomAsmBuildResult(
+                false,
+                null,
+                "Source build orchestrator (scripts/build.py) was not found. Use CLI build or import a prebuilt profile.json.");
+        }
+
+        var romInfo = await RomPreparationService.VerifyRomAsync(romPath, ct: ct);
+        if (string.IsNullOrEmpty(romInfo.Sha1))
+            return new CustomAsmBuildResult(false, null, "Unable to hash the selected ROM file.");
+
+        var targetProfilesDir = profilesDir ?? RomPreparationService.GetProfilesDir();
+        Directory.CreateDirectory(targetProfilesDir);
+
+        var pythonExe = LocatePythonExecutable();
+        if (pythonExe == null)
+            return new CustomAsmBuildResult(false, null, "Python 3 executable was not found on PATH.");
+
+        var repoRoot = Path.GetDirectoryName(Path.GetDirectoryName(buildScript)!)!;
+        var psi = new ProcessStartInfo
+        {
+            FileName = pythonExe,
+            UseShellExecute = false,
+            WorkingDirectory = repoRoot,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        psi.ArgumentList.Add(buildScript);
+        psi.ArgumentList.Add("--rom");
+        psi.ArgumentList.Add(romPath);
+        psi.ArgumentList.Add("--allow-custom-rom");
+        psi.ArgumentList.Add("--region");
+        psi.ArgumentList.Add(normalizedRegion);
+        psi.ArgumentList.Add("--profiles-dir");
+        psi.ArgumentList.Add(targetProfilesDir);
+        if (!string.IsNullOrWhiteSpace(profileName))
+        {
+            psi.ArgumentList.Add("--custom-profile-name");
+            psi.ArgumentList.Add(profileName.Trim());
+        }
+
+        using var proc = Process.Start(psi);
+        if (proc == null)
+            return new CustomAsmBuildResult(false, null, "Failed to start scripts/build.py process.");
+
+        using var reg = ct.Register(() =>
+        {
+            try
+            {
+                if (!proc.HasExited)
+                    proc.Kill(entireProcessTree: true);
+            }
+            catch
+            {
+                // Ignore kill races
+            }
+        });
+
+        proc.OutputDataReceived += (_, e) => { if (e.Data != null) onLogLine?.Invoke(e.Data); };
+        proc.ErrorDataReceived += (_, e) => { if (e.Data != null) onLogLine?.Invoke(e.Data); };
+        proc.BeginOutputReadLine();
+        proc.BeginErrorReadLine();
+
+        await proc.WaitForExitAsync(ct);
+        if (proc.ExitCode != 0)
+        {
+            return new CustomAsmBuildResult(
+                false,
+                null,
+                $"Custom ASM build failed with exit code {proc.ExitCode}. Inspect Saves & Logs for compiler/validator output.");
+        }
+
+        var loaded = FindProfileByRomSha1(romInfo.Sha1, targetProfilesDir, baseDirOverride);
+        if (loaded == null || !loaded.IsRunnerAvailable)
+        {
+            return new CustomAsmBuildResult(
+                false,
+                null,
+                "Custom ASM build finished, but the resulting profile.json or runner binary could not be verified.");
+        }
+
+        return new CustomAsmBuildResult(true, loaded, $"Built custom ASM profile '{loaded.Name}'.");
+    }
+
+    public static string FormatProfileSummary(CustomAsmProfile profile)
+    {
+        var fpShort = profile.BuildFingerprint.Length >= 12 ? profile.BuildFingerprint[..12] : profile.BuildFingerprint;
+        var ov36 = profile.HasOverlay36 ? "Yes" : "No";
+        var savePath = RomPreparationService.GetProfileSavePath(profile.ProfileId);
+        return
+            $"Profile ID: {profile.ProfileId} • Region: {profile.Region} • Banks: {profile.BankCount}\n" +
+            $"Overlay 36: {ov36} • Fixed Hooks: Disabled ({profile.HooksMode}) • Fingerprint: {fpShort}...\n" +
+            $"Isolated Save: {savePath}";
+    }
+
+    private static string? TryGetString(JsonElement obj, string propertyName)
+        => obj.TryGetProperty(propertyName, out var prop) && prop.ValueKind == JsonValueKind.String
+            ? prop.GetString()
+            : null;
+
+    private static string? LocatePythonExecutable()
+    {
+        var candidates = OperatingSystem.IsWindows()
+            ? new[] { "python", "python3" }
+            : new[] { "python3", "python" };
+        var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        var dirs = pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+        foreach (var cmd in candidates)
+        {
+            var exe = OperatingSystem.IsWindows() && !cmd.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                ? $"{cmd}.exe"
+                : cmd;
+            foreach (var dir in dirs)
+            {
+                var full = Path.Combine(dir, exe);
+                if (File.Exists(full))
+                    return full;
+            }
+        }
+        return null;
+    }
+}

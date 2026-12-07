@@ -78,6 +78,7 @@ jobs:
         run: |
           python3 scripts/build.py --without-game-banks
           python3 tests/test_nitrofs_runner_e2e.py --runner build/runner-fallback/nds_runner
+          python3 tests/test_custom_asm_e2e.py --runner build/runner-fallback/nds_runner --recompiler build/recompiler/nds_recompile
 
       - name: Package and Smoke Test macOS Distribution
         run: |
@@ -172,6 +173,7 @@ jobs:
         run: |
           python3 scripts/build.py --without-game-banks --sdl3-sdk "$RUNNER_TEMP/sdl3-install"
           python3 tests/test_nitrofs_runner_e2e.py --runner build/runner-fallback/nds_runner
+          python3 tests/test_custom_asm_e2e.py --runner build/runner-fallback/nds_runner --recompiler build/recompiler/nds_recompile
           python3 scripts/package_release.py --platform linux --without-game-banks --require-avalonia
           tarball=(build/dist/SkyRecompiled-*-linux-x86_64.tar.gz)
           test_dir="$RUNNER_TEMP/linux-package-test"
@@ -277,6 +279,8 @@ jobs:
           python scripts/build.py --without-game-banks --sdl3-sdk "$env:RUNNER_TEMP/SDL3-3.4.14"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/test_nitrofs_runner_e2e.py --runner build/runner-fallback/nds_runner.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/test_custom_asm_e2e.py --runner build/runner-fallback/nds_runner.exe --recompiler build/recompiler/nds_recompile.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/package_release.py --platform windows --without-game-banks --require-avalonia
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

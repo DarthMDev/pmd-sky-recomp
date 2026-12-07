@@ -28,10 +28,30 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import sys
-from typing import Dict, List, Optional, Set, Tuple
+import tempfile
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+PROFILE_SCHEMA_VERSION = 1
+TRANSLATOR_VERSION = "sky-asm-translator-v1"
+EXPECTED_GAME_CODES: Dict[str, str] = {
+    "NA": "C2SE",
+    "EU": "C2SP",
+}
+NDS_MAIN_RAM_START = 0x02000000
+NDS_MAIN_RAM_END = 0x02400000
+NDS_ITCM_START = 0x01FF8000
+NDS_ITCM_END = 0x02000000
+VANILLA_MAX_OVERLAY_ID = 35
+SKY_FIXED_HOOK_IDS: Tuple[str, ...] = (
+    "widescreen_culling",
+    "camera_entity_interpolation",
+    "weather_shader_guest_read",
+    "hybrid_hud_guest_read",
+)
 
 KNOWN_ROMS: Dict[str, Tuple[str, str]] = {
     "5fa96ca8d8dd6405d6cd2bad73ed68bc73a9d152": (
@@ -553,7 +573,7 @@ def scan_arm_code_seeds(
     code_copies: List[Tuple[int, int, int]],
     prefix: str,
 ) -> List[Tuple[int, str, str]]:
-    """Conservative ARM function discovery (BL targets + STMFD {..,lr} prologues)."""
+    """Conservative ARM function discovery (BL, BLX imm, and STMFD {..,lr} prologues)."""
     seeds: List[Tuple[int, str, str]] = []
 
     def to_runtime(src_addr: int) -> int:
@@ -574,12 +594,220 @@ def scan_arm_code_seeds(
                 imm24 -= 0x1000000
             target = (rt_pc + 8 + (imm24 << 2)) & 0xFFFFFFFF
             seeds.append((target, "arm", f"{prefix}_bl_{target:08X}"))
+        # Unambiguous ARM BLX immediate -> Thumb target
+        elif (w & 0xFE000000) == 0xFA000000:
+            imm24 = w & 0x00FFFFFF
+            if imm24 & 0x800000:
+                imm24 -= 0x1000000
+            h_bit = (w >> 23) & 0x2
+            target = ((rt_pc + 8 + (imm24 << 2) + h_bit) & 0xFFFFFFFF) & ~1
+            seeds.append((target, "thumb", f"{prefix}_blx_{target:08X}"))
         # Standard MWCC ARM prologue STMFD sp!, {..., lr} + unconditional ARM op
         if (w & 0xFFFF4000) == 0xE92D4000 and off + 8 <= end_off:
             w1 = struct.unpack_from("<I", data, off + 4)[0]
             if (w1 >> 28) == 0xE:
                 seeds.append((rt_pc, "arm", f"{prefix}_fn_{rt_pc:08X}"))
     return seeds
+
+
+def scan_thumb_code_seeds(
+    data: bytes,
+    base_addr: int,
+    limit: int,
+    code_copies: List[Tuple[int, int, int]],
+    seed_addrs: List[int],
+    prefix: str,
+) -> List[Tuple[int, str, str]]:
+    """Trace known Thumb seeds to discover Thumb BL and Thumb-to-ARM BLX call targets."""
+    seeds: List[Tuple[int, str, str]] = []
+    end_off = min(len(data), max(0, limit))
+    if end_off < 4 or not seed_addrs:
+        return seeds
+
+    def to_runtime(src_addr: int) -> int:
+        for rt_s, src_s, sz in code_copies:
+            if src_s <= src_addr < src_s + sz:
+                return rt_s + (src_addr - src_s)
+        return src_addr
+
+    def to_buffer_offset(rt_addr: int) -> Optional[int]:
+        clean = rt_addr & ~1
+        for rt_s, src_s, sz in code_copies:
+            if rt_s <= clean < rt_s + sz:
+                off = (src_s - base_addr) + (clean - rt_s)
+                if 0 <= off < len(data):
+                    return off
+                return None
+        off = clean - base_addr
+        if 0 <= off < end_off:
+            return off
+        return None
+
+    visited: Set[int] = set()
+    queue: List[int] = []
+    for raw_seed in seed_addrs:
+        clean_seed = raw_seed & ~1
+        if clean_seed not in visited:
+            visited.add(clean_seed)
+            queue.append(clean_seed)
+
+    while queue:
+        cur_rt = queue.pop(0)
+        start_off = to_buffer_offset(cur_rt)
+        if start_off is None:
+            continue
+        # If scanning inside a code_copy source block, allow scanning up to len(data); otherwise end_off.
+        scan_cap = len(data) if any(rt_s <= cur_rt < rt_s + sz for rt_s, _src_s, sz in code_copies) else end_off
+        off = start_off
+        steps = 0
+        while off + 2 <= scan_cap and steps < 512:
+            hw0 = struct.unpack_from("<H", data, off)[0]
+            if (hw0 & 0xF800) == 0xF000 and off + 4 <= scan_cap:
+                hw1 = struct.unpack_from("<H", data, off + 2)[0]
+                hi11 = hw0 & 0x07FF
+                if hi11 & 0x0400:
+                    hi11 -= 0x0800
+                lo11 = hw1 & 0x07FF
+                rt_pc = to_runtime(base_addr + off)
+                if (hw1 & 0xF800) == 0xF800:
+                    target = ((rt_pc + 4 + (hi11 << 12) + (lo11 << 1)) & 0xFFFFFFFF) & ~1
+                    seeds.append((target, "thumb", f"{prefix}_tbl_{target:08X}"))
+                    if target not in visited:
+                        visited.add(target)
+                        queue.append(target)
+                elif (hw1 & 0xF800) == 0xE800 and (hw1 & 1) == 0:
+                    aligned_pc = (rt_pc + 4) & ~3
+                    target = ((aligned_pc + (hi11 << 12) + (lo11 << 1)) & 0xFFFFFFFF) & ~3
+                    seeds.append((target, "arm", f"{prefix}_tblx_{target:08X}"))
+                off += 4
+                steps += 2
+                continue
+            if hw0 == 0x4770 or (hw0 & 0xFF00) == 0xBD00:
+                break
+            off += 2
+            steps += 1
+    return seeds
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Atomically write UTF-8 text via a temporary sibling file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tf:
+            tmp_path = Path(tf.name)
+            tf.write(text)
+            tf.flush()
+            os.fsync(tf.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+def compute_executable_sha256(banks: List[BankSpec]) -> str:
+    """Compute a deterministic SHA-256 across all extracted executable bank identities."""
+    payload = [
+        {
+            "bank": b.bank_name,
+            "cpu": b.cpu,
+            "load_address": b.load_address,
+            "size": b.size,
+            "sha1": b.sha1,
+            "code_copies": b.code_copy_count,
+        }
+        for b in sorted(banks, key=lambda item: item.bank_name)
+    ]
+    encoded = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def compute_build_fingerprint(
+    rom_sha1: str,
+    executable_sha256: str,
+    region: str,
+    max_function_bytes: int,
+    hooks_mode: str,
+    recompiler_sha256: Optional[str] = None,
+) -> str:
+    """Compute a cache-isolation fingerprint covering inputs, translator, options, and hooks."""
+    payload = {
+        "schema_version": PROFILE_SCHEMA_VERSION,
+        "translator_version": TRANSLATOR_VERSION,
+        "rom_sha1": rom_sha1,
+        "executable_sha256": executable_sha256,
+        "region": region,
+        "max_function_bytes": max_function_bytes,
+        "hooks_mode": hooks_mode,
+        "recompiler_sha256": recompiler_sha256,
+    }
+    encoded = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _extract_rom_game_code(rom: bytes) -> str:
+    raw = rom[0x0C:0x10]
+    if all(b == 0 for b in raw):
+        return ""
+    return "".join(chr(b) if 0x20 <= b <= 0x7E else "?" for b in raw)
+
+
+def evaluate_hook_compatibility(
+    is_custom_rom: bool,
+    region: str,
+    banks: List[BankSpec],
+    decoded_overlays: List[Tuple[int, int, int, int, int, bytes]],
+    arm9_ram: int,
+    arm9_size: int,
+) -> Tuple[str, Dict[str, Dict[str, Any]], List[str]]:
+    """Evaluate compatibility of fixed-address Sky runtime hooks against extracted layout."""
+    warnings: List[str] = []
+    if not is_custom_rom:
+        hooks = {
+            hook_id: {
+                "enabled": True,
+                "compatible": True,
+                "reason": "Verified clean ROM matches pmdsky-debug guest addresses.",
+            }
+            for hook_id in SKY_FIXED_HOOK_IDS
+        }
+        return "full", hooks, warnings
+
+    ov_ranges = {
+        oid: (ram_addr, ram_addr + ram_size)
+        for oid, ram_addr, ram_size, _s, _e, _b in decoded_overlays
+    }
+    arm9_ok = arm9_ram <= 0x02000000 and (arm9_ram + arm9_size) > arm9_ram
+    extra_ov_ids = sorted(oid for oid, *_ in decoded_overlays if oid > VANILLA_MAX_OVERLAY_ID)
+    detail_suffix = (
+        f" Extra overlay(s) present: {', '.join(f'ov{oid:02d}' for oid in extra_ov_ids)}."
+        if extra_ov_ids
+        else ""
+    )
+    if not arm9_ok or 29 not in ov_ranges:
+        warnings.append(
+            "Custom ASM layout differs from standard ARM9/overlay ranges; all fixed-address Sky hooks remain disabled."
+        )
+    hooks = {
+        hook_id: {
+            "enabled": False,
+            "compatible": False,
+            "reason": (
+                f"Disabled by custom ASM safety policy for region {region}: "
+                "fixed-address guest RAM/call hooks cannot run safely on modified executables."
+                + detail_suffix
+            ),
+        }
+        for hook_id in SKY_FIXED_HOOK_IDS
+    }
+    return "disabled", hooks, warnings
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -633,6 +861,10 @@ def prepare_rom(
         raise ValueError(f"Invalid FAT size: 0x{fat_size:X}")
     if ov9_size % 32 != 0:
         raise ValueError(f"Invalid ARM9 overlay table size: 0x{ov9_size:X}")
+    if arm9_ram % 4 != 0 or not (NDS_MAIN_RAM_START <= arm9_ram < NDS_MAIN_RAM_END):
+        raise ValueError(f"Invalid ARM9 load address: 0x{arm9_ram:08X}")
+    if arm7_ram % 4 != 0 or not (NDS_MAIN_RAM_START <= arm7_ram < 0x04000000):
+        raise ValueError(f"Invalid ARM7 load address: 0x{arm7_ram:08X}")
     if arm7_size < 0x1E8:
         raise ValueError("ARM7 binary is too small for autoload parameters")
 
@@ -674,21 +906,48 @@ def prepare_rom(
         arm9_img = arm9_raw
 
     arm9_bytes = bytes(arm9_img)
+    arm9_end = arm9_ram + len(arm9_bytes)
+    if arm9_end > NDS_MAIN_RAM_END:
+        raise ValueError(f"Decompressed ARM9 image exceeds Main RAM: 0x{arm9_end:08X}")
+    if al_list > al_list_end or (al_list_end - al_list) % 12 != 0:
+        raise ValueError(f"Invalid ARM9 autoload list range [0x{al_list:08X}, 0x{al_list_end:08X})")
+    if al_list < arm9_ram or al_list_end > arm9_end:
+        raise ValueError(f"ARM9 autoload list lies outside ARM9 image: [0x{al_list:08X}, 0x{al_list_end:08X})")
+    if not (arm9_ram <= al_start <= arm9_end):
+        raise ValueError(f"ARM9 autoload start lies outside ARM9 image: 0x{al_start:08X}")
+    if bss_start > bss_end or not (arm9_ram <= bss_start <= arm9_end) or bss_end > NDS_MAIN_RAM_END:
+        raise ValueError(f"Invalid ARM9 BSS range [0x{bss_start:08X}, 0x{bss_end:08X})")
+
     arm9_code_copies: List[Tuple[int, int, int, str]] = []
     arm9_cc_tuples: List[Tuple[int, int, int]] = []
     cur_al_src = al_start
     num_al = (al_list_end - al_list) // 12
     for idx in range(num_al):
         adst, asize, _abss = struct.unpack_from("<III", arm9_bytes, (al_list - arm9_ram) + idx * 12)
+        if cur_al_src < arm9_ram or cur_al_src + asize > arm9_end:
+            raise ValueError(
+                f"ARM9 autoload block {idx} source [0x{cur_al_src:08X}, 0x{cur_al_src + asize:08X}) "
+                f"lies outside ARM9 image"
+            )
         if adst == 0x01FF8000 and asize > 0:
             arm9_code_copies.append((adst, cur_al_src, asize, "itcm"))
             arm9_cc_tuples.append((adst, cur_al_src, asize))
         cur_al_src += asize
 
+    if (arm9_entry & 1) == 0 and arm9_entry % 4 != 0:
+        raise ValueError(f"Unaligned ARM9 entry_pc: 0x{arm9_entry:08X}")
+    arm9_entry_clean = arm9_entry & ~1
+    if not (
+        (arm9_ram <= arm9_entry_clean < arm9_end)
+        or any(rt <= arm9_entry_clean < rt + sz for rt, _src, sz in arm9_cc_tuples)
+    ):
+        raise ValueError(f"ARM9 entry_pc 0x{arm9_entry:08X} lies outside valid executable ranges")
+
     arm9_block = load_pmd_block_with_subregions(symbols_dir / "arm9.yml")
     arm9_hints, arm9_th_hints = collect_call_mode_hints(arm9_bytes, arm9_ram, arm9_cc_tuples)
 
-    arm9_raw_entries: List[Tuple[int, str, str]] = [(arm9_entry, "arm", "_start")]
+    arm9_entry_mode = "thumb" if (arm9_entry & 1) else "arm"
+    arm9_raw_entries: List[Tuple[int, str, str]] = [(arm9_entry_clean, arm9_entry_mode, "_start")]
     for sym in arm9_block.functions:
         for raw_a in pick_symbol_addrs(sym, region, ["ITCM"]):
             ca, mode = classify_func_mode(
@@ -696,43 +955,71 @@ def prepare_rom(
             )
             arm9_raw_entries.append((ca, mode, sym.name))
 
-    # Pre-scan all active overlays so cross-overlay BL calls into ARM9/ITCM
-    # (e.g. unnamed helpers in arm9 called by ov34/ov11/ov29) are seeded too!
+    # Pre-scan all active overlays so cross-overlay BL/BLX calls into ARM9/ITCM
+    # (e.g. unnamed helpers in arm9 called by ov34/ov11/ov29/ov36) are seeded too!
     decoded_overlays: List[Tuple[int, int, int, int, int, bytes]] = []
     cross_arm9_seeds: List[Tuple[int, str, str]] = []
+    seen_oids: Set[int] = set()
     num_overlays = ov9_size // 32
     for idx in range(num_overlays):
         (
             oid,
             ram_addr,
             ram_size,
-            _bss_size,
+            bss_size,
             sinit_s,
             sinit_e,
             fid,
             comp_flag,
         ) = struct.unpack_from("<IIIIIIII", rom, ov9_off + idx * 32)
+        if oid in seen_oids:
+            raise ValueError(f"Duplicate overlay ID {oid:02d} in ARM9 overlay table")
+        seen_oids.add(oid)
         if fid * 8 + 8 > fat_size:
             raise ValueError(f"Overlay {oid:02d} references out-of-bounds FAT index {fid}")
         f_start, f_end = struct.unpack_from("<II", rom, fat_off + fid * 8)
         if f_start > f_end or f_end > len(rom):
             raise ValueError(f"Overlay {oid:02d} has invalid FAT range [{f_start:#x}, {f_end:#x})")
         raw_ov = rom[f_start:f_end]
-        ov_bytes = (
-            blz_decompress_backward(raw_ov)
-            if (comp_flag & 0x01000000) != 0
-            else raw_ov
-        )
+        if (comp_flag & 0x01000000) != 0:
+            comp_size = comp_flag & 0x00FFFFFF
+            if comp_size != 0:
+                if comp_size < 8 or comp_size > len(raw_ov):
+                    raise ValueError(
+                        f"Overlay {oid:02d} compressed size mismatch: comp=0x{comp_size:X}, fat=0x{len(raw_ov):X}"
+                    )
+                ov_src = raw_ov[:comp_size]
+            else:
+                ov_src = raw_ov
+            ov_bytes = blz_decompress_backward(ov_src)
+        else:
+            ov_bytes = raw_ov
         if len(ov_bytes) != ram_size:
             raise ValueError(
                 f"Overlay {oid:02d} size mismatch: got 0x{len(ov_bytes):X}, header expects 0x{ram_size:X}"
             )
         if ram_size <= 0x20 and all(b == 0 for b in ov_bytes):
             continue
+        if ram_addr % 4 != 0 or not (NDS_MAIN_RAM_START <= ram_addr < NDS_MAIN_RAM_END):
+            raise ValueError(f"Overlay {oid:02d} has invalid load address 0x{ram_addr:08X}")
+        if ram_addr + ram_size + bss_size > NDS_MAIN_RAM_END:
+            raise ValueError(
+                f"Overlay {oid:02d} exceeds Main RAM bounds: end=0x{ram_addr + ram_size + bss_size:08X}"
+            )
+        if sinit_s != 0 or sinit_e != 0:
+            if (
+                sinit_s > sinit_e
+                or (sinit_e - sinit_s) % 4 != 0
+                or sinit_s < ram_addr
+                or sinit_e > ram_addr + ram_size
+            ):
+                raise ValueError(
+                    f"Overlay {oid:02d} has malformed sinit range [0x{sinit_s:08X}, 0x{sinit_e:08X})"
+                )
         decoded_overlays.append((oid, ram_addr, ram_size, sinit_s, sinit_e, ov_bytes))
         text_lim = (sinit_s - ram_addr) if (ram_addr < sinit_s <= ram_addr + ram_size) else ram_size
         for t, m, nm in scan_arm_code_seeds(ov_bytes, ram_addr, text_lim, [], f"ov{oid:02d}"):
-            if (arm9_ram <= t < bss_start) or (0x01FF8000 <= t < 0x01FFC000):
+            if (arm9_ram <= t < bss_start) or (NDS_ITCM_START <= t < NDS_ITCM_END):
                 cross_arm9_seeds.append((t, m, nm))
 
     arm9_raw_dr: List[Tuple[int, int, str]] = [
@@ -781,12 +1068,24 @@ def prepare_rom(
         ) and not_in_drs(t, arm9_raw_dr):
             arm9_raw_entries.append((t, m, nm))
 
+    arm9_thumb_seeds = [a for a, m, _nm in arm9_raw_entries if m == "thumb"]
+    for t, m, nm in scan_thumb_code_seeds(
+        arm9_bytes, arm9_ram, arm9_text_limit, arm9_cc_tuples, arm9_thumb_seeds, "arm9"
+    ):
+        if (
+            (arm9_ram <= t < arm9_ram + arm9_text_limit)
+            or any(rt <= t < rt + sz for rt, _src, sz in arm9_cc_tuples)
+        ) and not_in_drs(t, arm9_raw_dr):
+            arm9_raw_entries.append((t, m, nm))
+
     arm9_valid_ranges = [(arm9_ram, bss_start)] + [
         (rt, rt + sz) for rt, _src, sz in arm9_cc_tuples
     ]
     arm9_entries, arm9_drs = deduplicate_and_filter(
         arm9_raw_entries, arm9_raw_dr, arm9_valid_ranges
     )
+    if not arm9_entries:
+        raise ValueError("ARM9 produced no valid entry points")
 
     reg_suffix = f"_{region.lower()}"
     arm9_bin_path = bins_dir / f"sky_arm9_main{reg_suffix}.bin"
@@ -826,10 +1125,17 @@ def prepare_rom(
 
     # ── 2. ARM7 Main + WRAM (0x037F8000) + RAM (0x027E0000) ──────────────────
     arm7_bytes = rom[arm7_off : arm7_off + arm7_size]
+    arm7_end = arm7_ram + len(arm7_bytes)
     # Locate ARM7 autoload descriptors at end of arm7.bin (0x23801D0 params)
-    a7_al_list, a7_al_list_end, a7_al_start, a7_bss_s = struct.unpack_from(
+    a7_al_list, a7_al_list_end, a7_al_start, _a7_bss_s = struct.unpack_from(
         "<IIII", arm7_bytes, 0x1D0
     )
+    if a7_al_list > a7_al_list_end or (a7_al_list_end - a7_al_list) % 12 != 0:
+        raise ValueError(f"Invalid ARM7 autoload list range [0x{a7_al_list:08X}, 0x{a7_al_list_end:08X})")
+    if a7_al_list < arm7_ram or a7_al_list_end > arm7_end:
+        raise ValueError(f"ARM7 autoload list lies outside ARM7 image: [0x{a7_al_list:08X}, 0x{a7_al_list_end:08X})")
+    if not (arm7_ram <= a7_al_start <= arm7_end):
+        raise ValueError(f"ARM7 autoload start lies outside ARM7 image: 0x{a7_al_start:08X}")
     arm7_code_copies: List[Tuple[int, int, int, str]] = []
     arm7_cc_tuples: List[Tuple[int, int, int]] = []
     cur_a7_src = a7_al_start
@@ -837,15 +1143,30 @@ def prepare_rom(
         adst, asize, _abss = struct.unpack_from(
             "<III", arm7_bytes, (a7_al_list - arm7_ram) + idx * 12
         )
+        if cur_a7_src < arm7_ram or cur_a7_src + asize > arm7_end:
+            raise ValueError(
+                f"ARM7 autoload block {idx} source [0x{cur_a7_src:08X}, 0x{cur_a7_src + asize:08X}) "
+                f"lies outside ARM7 image"
+            )
         label = "arm7_wram" if adst >= 0x03000000 else f"arm7_ram_{idx}"
         arm7_code_copies.append((adst, cur_a7_src, asize, label))
         arm7_cc_tuples.append((adst, cur_a7_src, asize))
         cur_a7_src += asize
 
+    if (arm7_entry & 1) == 0 and arm7_entry % 4 != 0:
+        raise ValueError(f"Unaligned ARM7 entry_pc: 0x{arm7_entry:08X}")
+    arm7_entry_clean = arm7_entry & ~1
+    if not (
+        (arm7_ram <= arm7_entry_clean < arm7_end)
+        or any(rt <= arm7_entry_clean < rt + sz for rt, _src, sz in arm7_cc_tuples)
+    ):
+        raise ValueError(f"ARM7 entry_pc 0x{arm7_entry:08X} lies outside valid executable ranges")
+
     arm7_block = load_pmd_block_with_subregions(symbols_dir / "arm7.yml")
     a7_hints, a7_th_hints = collect_call_mode_hints(arm7_bytes, arm7_ram, arm7_cc_tuples)
 
-    arm7_raw_entries: List[Tuple[int, str, str]] = [(arm7_entry, "arm", "_start_arm7")]
+    arm7_entry_mode = "thumb" if (arm7_entry & 1) else "arm"
+    arm7_raw_entries: List[Tuple[int, str, str]] = [(arm7_entry_clean, arm7_entry_mode, "_start_arm7")]
     for sym in arm7_block.functions:
         for raw_a in pick_symbol_addrs(sym, region, ["WRAM", "RAM"]):
             ca, mode = classify_func_mode(
@@ -869,12 +1190,21 @@ def prepare_rom(
         if not_in_drs(t, arm7_raw_dr):
             arm7_raw_entries.append((t, m, nm))
 
+    arm7_thumb_seeds = [a for a, m, _nm in arm7_raw_entries if m == "thumb"]
+    for t, m, nm in scan_thumb_code_seeds(
+        arm7_bytes, arm7_ram, len(arm7_bytes), arm7_cc_tuples, arm7_thumb_seeds, "arm7"
+    ):
+        if not_in_drs(t, arm7_raw_dr):
+            arm7_raw_entries.append((t, m, nm))
+
     arm7_valid_ranges = [(arm7_ram, a7_al_start)] + [
         (rt, rt + sz) for rt, _src, sz in arm7_cc_tuples
     ]
     arm7_entries, arm7_drs = deduplicate_and_filter(
         arm7_raw_entries, arm7_raw_dr, arm7_valid_ranges
     )
+    if not arm7_entries:
+        raise ValueError("ARM7 produced no valid entry points")
 
     arm7_bin_path = bins_dir / f"sky_arm7_main{reg_suffix}.bin"
     arm7_toml_path = cfgs_dir / f"sky_arm7_main{reg_suffix}.toml"
@@ -956,15 +1286,24 @@ def prepare_rom(
                     if ram_addr <= da and da + dlen <= ram_addr + ram_size:
                         ov_raw_dr.append((da, da + dlen, dsym.name))
 
-        # Heuristic prologue + internal BL discovery across all overlays
+        # Heuristic prologue + internal BL/BLX discovery across all overlays
         text_lim = (sinit_s - ram_addr) if (ram_addr < sinit_s <= ram_addr + ram_size) else ram_size
         for t, m, nm in scan_arm_code_seeds(ov_bytes, ram_addr, text_lim, [], f"ov{oid:02d}"):
+            if ram_addr <= t < ram_addr + text_lim and not_in_drs(t, ov_raw_dr):
+                ov_raw_entries.append((t, m, nm))
+
+        ov_thumb_seeds = [a for a, m, _nm in ov_raw_entries if m == "thumb"]
+        for t, m, nm in scan_thumb_code_seeds(
+            ov_bytes, ram_addr, text_lim, [], ov_thumb_seeds, f"ov{oid:02d}"
+        ):
             if ram_addr <= t < ram_addr + text_lim and not_in_drs(t, ov_raw_dr):
                 ov_raw_entries.append((t, m, nm))
 
         ov_entries, ov_drs = deduplicate_and_filter(
             ov_raw_entries, ov_raw_dr, [(ram_addr, ram_addr + ram_size)]
         )
+        if not ov_entries:
+            raise ValueError(f"Overlay {oid:02d} produced no valid entry points")
         first_entry_pc = ov_entries[0][0]
 
         bank_name = f"sky_arm9_ov{oid:02d}{reg_suffix}"
@@ -1003,11 +1342,39 @@ def prepare_rom(
             )
         )
 
+    is_custom_rom = rom_sha1 not in KNOWN_ROMS
+    game_code = _extract_rom_game_code(rom)
+    executable_sha256 = compute_executable_sha256(banks)
+    hooks_mode, hooks, warnings = evaluate_hook_compatibility(
+        is_custom_rom, region, banks, decoded_overlays, arm9_ram, len(arm9_bytes)
+    )
+    if is_custom_rom and game_code and game_code != EXPECTED_GAME_CODES.get(region):
+        warnings.append(
+            f"ROM header game code '{game_code}' differs from expected '{EXPECTED_GAME_CODES.get(region)}' for region {region}."
+        )
+    active_overlays = sorted(oid for oid, *_ in decoded_overlays)
+    extra_overlays = sorted(oid for oid in active_overlays if oid > VANILLA_MAX_OVERLAY_ID)
+    has_overlay36 = 36 in active_overlays
+    build_fingerprint = compute_build_fingerprint(
+        rom_sha1, executable_sha256, region, 8192, hooks_mode
+    )
+
     manifest = {
+        "schema_version": PROFILE_SCHEMA_VERSION,
+        "translator_version": TRANSLATOR_VERSION,
         "rom_sha1": rom_sha1,
+        "executable_sha256": executable_sha256,
+        "build_fingerprint": build_fingerprint,
         "region": region,
         "title": rom_title_desc,
-        "is_custom_rom": rom_sha1 not in KNOWN_ROMS,
+        "is_custom_rom": is_custom_rom,
+        "game_code": game_code,
+        "hooks_mode": hooks_mode,
+        "hooks": hooks,
+        "has_overlay36": has_overlay36,
+        "active_overlays": active_overlays,
+        "extra_overlays": extra_overlays,
+        "warnings": warnings,
         "bank_count": len(banks),
         "banks": [
             {
@@ -1028,7 +1395,7 @@ def prepare_rom(
         ],
     }
     manifest_path = out_dir / "manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    _atomic_write_text(manifest_path, json.dumps(manifest, indent=2) + "\n")
 
     total_entries = sum(b.entry_count for b in banks)
     total_drs = sum(b.data_range_count for b in banks)
@@ -1165,7 +1532,7 @@ def main() -> int:
         is_default_gen,
     )
 
-    _sha1, _region, banks = prepare_rom(
+    sha1, region, banks = prepare_rom(
         args.rom,
         args.symbols_dir,
         out_dir,
@@ -1181,47 +1548,129 @@ def main() -> int:
         print(f"[prepare_rom] ERROR: nds_recompile not found at {args.recompiler}", file=sys.stderr)
         return 1
 
-    if args.compile:
-        gen_dir.mkdir(parents=True, exist_ok=True)
+    recompiler_sha256 = hashlib.sha256(args.recompiler.read_bytes()).hexdigest()
+    manifest_path = out_dir / "manifest.json"
+    manifest_doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+    compiled_fingerprint = compute_build_fingerprint(
+        sha1,
+        manifest_doc["executable_sha256"],
+        region,
+        args.max_function_bytes,
+        manifest_doc["hooks_mode"],
+        recompiler_sha256=recompiler_sha256,
+    )
+    manifest_doc["recompiler_sha256"] = recompiler_sha256
+    manifest_doc["max_function_bytes"] = args.max_function_bytes
+    manifest_doc["build_fingerprint"] = compiled_fingerprint
+    _atomic_write_text(manifest_path, json.dumps(manifest_doc, indent=2) + "\n")
 
     mode_label = "Auditing" if args.audit else f"Recompiling -> {gen_dir}"
     print(f"[prepare_rom] {mode_label} {len(banks)} banks using {args.jobs} threads...")
 
-    failures = 0
-    results: Dict[str, str] = {}
-    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        futs = {
-            pool.submit(
-                run_recompiler_for_bank,
-                args.recompiler,
-                b,
-                gen_dir,
-                args.audit,
-                args.max_function_bytes,
-            ): b
-            for b in banks
-        }
-        for fut in as_completed(futs):
-            bname, rc, log = fut.result()
-            results[bname] = log
-            if rc != 0:
-                failures += 1
-                print(f"\n[FAIL] {bname} (exit {rc}):\n{log}", file=sys.stderr)
+    if args.audit:
+        failures = 0
+        results: Dict[str, str] = {}
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            futs = {
+                pool.submit(
+                    run_recompiler_for_bank,
+                    args.recompiler,
+                    b,
+                    gen_dir,
+                    True,
+                    args.max_function_bytes,
+                ): b
+                for b in banks
+            }
+            for fut in as_completed(futs):
+                bname, rc, log = fut.result()
+                results[bname] = log
+                if rc != 0:
+                    failures += 1
+                    print(f"\n[FAIL] {bname} (exit {rc}):\n{log}", file=sys.stderr)
 
-    for b in banks:
-        log = results[b.bank_name]
-        finder_line = next((ln for ln in log.splitlines() if ln.startswith("[finder] functions=")), "")
-        emit_line = next((ln for ln in log.splitlines() if ln.startswith("[emit] bank ")), "")
-        not_impl = ""
-        if args.audit and "NOT-IMPLEMENTED ops" in log:
-            after = log.split("NOT-IMPLEMENTED ops", 1)[1].splitlines()[1:3]
-            not_impl = " | not_impl=" + ",".join(s.strip() for s in after if s.strip())
-        summary = emit_line or (finder_line + not_impl)
-        print(f"  {b.bank_name:15s}: {summary}")
+        for b in banks:
+            log = results[b.bank_name]
+            finder_line = next((ln for ln in log.splitlines() if ln.startswith("[finder] functions=")), "")
+            not_impl = ""
+            if "NOT-IMPLEMENTED ops" in log:
+                after = log.split("NOT-IMPLEMENTED ops", 1)[1].splitlines()[1:3]
+                not_impl = " | not_impl=" + ",".join(s.strip() for s in after if s.strip())
+            print(f"  {b.bank_name:15s}: {finder_line + not_impl}")
 
-    if failures:
-        print(f"[prepare_rom] ERROR: {failures} bank(s) failed.", file=sys.stderr)
-        return 1
+        if failures:
+            print(f"[prepare_rom] ERROR: {failures} bank(s) failed.", file=sys.stderr)
+            return 1
+        print(f"[prepare_rom] SUCCESS: All {len(banks)} banks processed cleanly!")
+        return 0
+
+    gen_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=gen_dir.parent, prefix=f".{gen_dir.name}.") as staging_tmp:
+        staging_dir = Path(staging_tmp)
+        failures = 0
+        results = {}
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            futs = {
+                pool.submit(
+                    run_recompiler_for_bank,
+                    args.recompiler,
+                    b,
+                    staging_dir,
+                    False,
+                    args.max_function_bytes,
+                ): b
+                for b in banks
+            }
+            for fut in as_completed(futs):
+                bname, rc, log = fut.result()
+                results[bname] = log
+                if rc != 0:
+                    failures += 1
+                    print(f"\n[FAIL] {bname} (exit {rc}):\n{log}", file=sys.stderr)
+
+        for b in banks:
+            log = results[b.bank_name]
+            emit_line = next((ln for ln in log.splitlines() if ln.startswith("[emit] bank ")), "")
+            print(f"  {b.bank_name:15s}: {emit_line}")
+
+        if failures:
+            print(f"[prepare_rom] ERROR: {failures} bank(s) failed.", file=sys.stderr)
+            return 1
+
+        staged_files = sorted(p.name for p in staging_dir.iterdir() if p.is_file())
+        gen_dir.mkdir(parents=True, exist_ok=True)
+        for existing in list(gen_dir.iterdir()):
+            if existing.is_file() and (
+                existing.name.startswith("sky_") and existing.suffix in (".c", ".h")
+            ):
+                if existing.name not in staged_files:
+                    existing.unlink()
+        for fname in staged_files:
+            os.replace(staging_dir / fname, gen_dir / fname)
+
+    profile_doc = {
+        "schema_version": PROFILE_SCHEMA_VERSION,
+        "translator_version": TRANSLATOR_VERSION,
+        "rom_sha1": sha1,
+        "executable_sha256": manifest_doc["executable_sha256"],
+        "build_fingerprint": compiled_fingerprint,
+        "recompiler_sha256": recompiler_sha256,
+        "max_function_bytes": args.max_function_bytes,
+        "region": region,
+        "is_custom_rom": manifest_doc["is_custom_rom"],
+        "game_code": manifest_doc["game_code"],
+        "hooks_mode": manifest_doc["hooks_mode"],
+        "hooks": manifest_doc["hooks"],
+        "has_overlay36": manifest_doc["has_overlay36"],
+        "active_overlays": manifest_doc["active_overlays"],
+        "extra_overlays": manifest_doc["extra_overlays"],
+        "warnings": manifest_doc["warnings"],
+        "bank_count": len(banks),
+        "extracted_dir": str(out_dir.resolve()),
+        "generated_dir": str(gen_dir.resolve()),
+        "generated_files": staged_files,
+    }
+    _atomic_write_text(gen_dir / "profile.json", json.dumps(profile_doc, indent=2) + "\n")
 
     print(f"[prepare_rom] SUCCESS: All {len(banks)} banks processed cleanly!")
     return 0
