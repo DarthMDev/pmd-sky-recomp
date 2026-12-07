@@ -1,0 +1,15 @@
+whats left?
+
+---
+
+my bad i saw earlier u already said
+Lets work on Zero-recompile NitroFS runtime mounting (active_mods.json / sky_mod_packer.py -> nds_runner). under a new branch
+
+---
+
+before i push 
+Commit and then run coderabbit --agent locally
+
+---
+
+continue, for review didnt need high usage thats why i canceled sorry lol
