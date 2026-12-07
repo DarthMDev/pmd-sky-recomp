@@ -214,7 +214,7 @@ bool read_regular_file_nofollow(const std::filesystem::path& path,
     }
 
 #if !defined(_WIN32)
-    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW);
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) {
         return set_error(error, "Failed to open '" + path_to_utf8(path) + "': " + std::strerror(errno));
     }
@@ -293,7 +293,7 @@ bool read_layer_file_contained(const std::filesystem::path& layer_folder,
         }
         dir_fd = next_fd;
     }
-    const int file_fd = ::openat(dir_fd, parts.back().c_str(), O_RDONLY | O_NOFOLLOW);
+    const int file_fd = ::openat(dir_fd, parts.back().c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     ::close(dir_fd);
     if (file_fd < 0) {
         const int err_no = errno;
@@ -731,6 +731,26 @@ bool parse_toml_int(std::string_view raw,
     return true;
 }
 
+size_t find_unquoted_equals(std::string_view line) {
+    bool in_double = false;
+    bool in_single = false;
+    for (size_t i = 0; i < line.size(); ++i) {
+        const char c = line[i];
+        if (c == '\\' && in_double && i + 1 < line.size()) {
+            ++i;
+            continue;
+        }
+        if (c == '"' && !in_single) {
+            in_double = !in_double;
+        } else if (c == '\'' && !in_double) {
+            in_single = !in_single;
+        } else if (c == '=' && !in_double && !in_single) {
+            return i;
+        }
+    }
+    return std::string_view::npos;
+}
+
 bool decode_toml_key(std::string_view raw_key,
                      const std::string& toml_path,
                      std::string& out_key,
@@ -827,7 +847,7 @@ bool parse_mod_toml(const std::filesystem::path& toml_path,
             in_section = true;
             continue;
         }
-        const size_t eq = stripped.find('=');
+        const size_t eq = find_unquoted_equals(stripped);
         if (eq == std::string_view::npos) {
             return set_error(error, "Invalid mod.toml in " + toml_utf8 + ": missing '='");
         }

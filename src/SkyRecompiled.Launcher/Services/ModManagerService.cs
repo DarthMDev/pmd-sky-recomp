@@ -246,12 +246,13 @@ public static partial class ModManagerService
             if (string.IsNullOrEmpty(stripped) || stripped.StartsWith('['))
                 continue;
 
-            var eq = stripped.IndexOf('=');
+            var eq = FindUnquotedEquals(stripped);
             if (eq < 0)
                 throw new FormatException($"Invalid mod.toml line in {tomlPath}: '{stripped}'");
 
-            var key = stripped[..eq].Trim();
+            var rawKey = stripped[..eq].Trim();
             var rawVal = stripped[(eq + 1)..].Trim();
+            var key = DecodeTomlKey(rawKey, tomlPath);
 
             switch (key)
             {
@@ -280,6 +281,45 @@ public static partial class ModManagerService
         }
 
         return new ParsedModMetadata(id, name, author, version, priority, description, enabled);
+    }
+
+    private static int FindUnquotedEquals(string line)
+    {
+        bool inDouble = false;
+        bool inSingle = false;
+        for (int i = 0; i < line.Length; i++)
+        {
+            char c = line[i];
+            if (c == '\\' && inDouble && i + 1 < line.Length)
+            {
+                i++;
+                continue;
+            }
+            if (c == '"' && !inSingle)
+                inDouble = !inDouble;
+            else if (c == '\'' && !inDouble)
+                inSingle = !inSingle;
+            else if (c == '=' && !inDouble && !inSingle)
+                return i;
+        }
+        return -1;
+    }
+
+    private static string DecodeTomlKey(string rawKey, string tomlPath)
+    {
+        if (rawKey.Length >= 2 &&
+            ((rawKey[0] == '"' && rawKey[^1] == '"') || (rawKey[0] == '\'' && rawKey[^1] == '\'')))
+            return UnquoteTomlString(rawKey, tomlPath, "key");
+        foreach (char c in rawKey)
+        {
+            bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') || c == '_' || c == '-';
+            if (!ok)
+                throw new FormatException($"Invalid mod.toml key '{rawKey}' in {tomlPath}");
+        }
+        if (string.IsNullOrEmpty(rawKey))
+            throw new FormatException($"Empty mod.toml key in {tomlPath}");
+        return rawKey;
     }
 
     private static string StripTomlComment(string line)

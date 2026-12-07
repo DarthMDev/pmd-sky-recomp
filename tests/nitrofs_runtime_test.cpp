@@ -349,7 +349,7 @@ void test_directory_discovery_toml_rules() {
     write_bytes(mods_dir / "m1" / "romfs" / "data" / "target.bin", {'L', 'O'});
 
     write_text(mods_dir / "m2" / "mod.toml",
-               "id = \"high\"\npriority = 1_000\nenabled = true\n");
+               "id = \"high\"\npriority = 1_000\n\"custom=setting\" = \"x\"\nenabled = true\n");
     write_bytes(mods_dir / "m2" / "romfs" / "data" / "target.bin", {'H', 'I', 'G', 'H', '!'});
 
     write_text(mods_dir / "m3" / "mod.toml",

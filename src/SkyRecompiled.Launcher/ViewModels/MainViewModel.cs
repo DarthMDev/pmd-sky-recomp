@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
@@ -322,10 +323,12 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             var refreshed = Mods.TryRefreshMods(out var modExportError);
+            var scanFailed = Mods.ValidationIssues.Any(
+                i => string.Equals(i.FolderName, "(mods)", StringComparison.Ordinal));
             var manifestPath = Mods.EnabledCount > 0
                 ? RomPreparationService.GetActiveModsManifestPath()
                 : null;
-            if (!refreshed && manifestPath != null)
+            if (!refreshed && (scanFailed || manifestPath != null))
             {
                 StatusMessage = $"Failed to prepare active_mods.json: {modExportError}";
                 ProgressText = "Launch Error";
