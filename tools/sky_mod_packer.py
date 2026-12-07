@@ -16,6 +16,7 @@ Features:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import struct
 import sys
@@ -235,12 +236,89 @@ class NitroFS:
             if meta.enabled and (enabled_mods is None or meta.id in enabled_mods)
         ]
 
+        return self._apply_layer_list(
+            active_mods,
+            strict_existing_only=strict_existing_only,
+        )
+
+    def apply_mods_manifest(
+        self,
+        manifest_path: Path,
+        *,
+        strict_existing_only: bool = False,
+    ) -> List[Tuple[str, int]]:
+        """Loads an active_mods.json manifest (version 1) and applies enabled layers
+        in deterministic (priority, id) order."""
+        self.last_conflicts = {}
+        if manifest_path.is_symlink():
+            raise ValueError(f"Mod manifest must not be a symlink: {manifest_path}")
+        if not manifest_path.is_file():
+            raise ValueError(f"Mod manifest not found: {manifest_path}")
+
+        try:
+            doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Invalid active_mods.json manifest {manifest_path}: {exc}") from exc
+
+        if not isinstance(doc, dict):
+            raise ValueError("active_mods.json root must be a JSON object")
+        version = doc.get("version")
+        if type(version) is not int or version != 1:
+            raise ValueError(f"active_mods.json requires integer version == 1, got {version!r}")
+        enabled_list = doc.get("enabled_mods")
+        if not isinstance(enabled_list, list):
+            raise ValueError("active_mods.json requires array field 'enabled_mods'")
+
+        layers: List[Tuple[ModMetadata, Path]] = []
+        seen_ids: Set[str] = set()
+        for entry in enabled_list:
+            if not isinstance(entry, dict):
+                raise ValueError("Each element in enabled_mods must be a JSON object")
+            mod_id = entry.get("id")
+            folder_raw = entry.get("folder")
+            priority = entry.get("priority")
+            name = entry.get("name", mod_id)
+            if not isinstance(mod_id, str) or not isinstance(folder_raw, str) or type(priority) is not int:
+                raise ValueError("enabled_mods entry missing required string id/folder or integer priority")
+            if not isinstance(name, str):
+                raise ValueError("Optional mod 'name' must be a string")
+            if not mod_id or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for c in mod_id):
+                raise ValueError(f"Invalid mod ID in manifest: {mod_id!r}")
+            if mod_id in seen_ids:
+                raise ValueError(f"Duplicate mod ID in manifest: {mod_id}")
+            seen_ids.add(mod_id)
+
+            folder_path = Path(folder_raw)
+            if not folder_path.is_absolute():
+                folder_path = manifest_path.parent / folder_path
+            if folder_path.is_symlink() or not folder_path.is_dir():
+                raise ValueError(f"Mod folder is missing, invalid, or a symlink: {folder_path}")
+            romfs_dir = folder_path / "romfs"
+            if romfs_dir.is_symlink():
+                raise ValueError(f"Mod romfs must not be a symlink: {romfs_dir}")
+            if not romfs_dir.is_dir():
+                raise ValueError(f"Mod does not contain a 'romfs' directory: {romfs_dir}")
+
+            layers.append((ModMetadata(id=mod_id, name=name, priority=priority, enabled=True), romfs_dir))
+
+        return self._apply_layer_list(
+            layers,
+            strict_existing_only=strict_existing_only,
+        )
+
+    def _apply_layer_list(
+        self,
+        active_mods: List[Tuple[ModMetadata, Path]],
+        *,
+        strict_existing_only: bool = False,
+    ) -> List[Tuple[str, int]]:
+        self.last_conflicts = {}
         # Sort by priority ascending (so higher priority applies last / wins)
-        active_mods.sort(key=lambda m: (m[0].priority, m[0].id))
+        sorted_mods = sorted(active_mods, key=lambda m: (m[0].priority, m[0].id))
 
         touch_history: Dict[str, List[str]] = {}
         applied: List[Tuple[str, int]] = []
-        for meta, romfs_dir in active_mods:
+        for meta, romfs_dir in sorted_mods:
             override_count = 0
             for root, dirs, files in os.walk(romfs_dir, followlinks=False):
                 root_path = Path(root)
@@ -492,7 +570,7 @@ class NitroFS:
 
         return bytes(fnt_buf), bytes(fat_buf), bytes(payload_buf)
 
-    def build_patched_rom(self, base_rom: bytes) -> bytes:
+    def build_patched_rom(self, base_rom: bytes, *, pad_to_power_of_two: bool = True) -> bytes:
         """Build a patched .nds ROM preserving executable sections, overlay FAT entries,
         and original FNT file IDs."""
         if len(base_rom) < 0x200:
@@ -569,8 +647,17 @@ class NitroFS:
                 end_off = len(out_rom)
                 struct.pack_into("<II", out_rom, fat_off + fid * 8, start_off, end_off)
 
+        used_rom_size = len(out_rom)
+        if pad_to_power_of_two:
+            min_target = max(used_rom_size, len(base_rom), 0x200)
+            target_size = 1 << (min_target - 1).bit_length()
+            if len(out_rom) < target_size:
+                out_rom.extend(b"\xff" * (target_size - len(out_rom)))
+            if target_size >= 0x20000:
+                out_rom[0x14] = (target_size.bit_length() - 1) - 17
+
         if len(out_rom) >= 0x160:
-            struct.pack_into("<I", out_rom, 0x80, len(out_rom))
+            struct.pack_into("<I", out_rom, 0x80, used_rom_size)
             struct.pack_into("<H", out_rom, 0x15E, _nds_crc16(bytes(out_rom[:0x15E])))
 
         return bytes(out_rom)
@@ -587,9 +674,11 @@ def main():
     p_list = sub.add_parser("list", help="List files in base ROM romfs")
     p_list.add_argument("--rom", required=True, type=Path, help="Path to .nds ROM")
 
-    p_build = sub.add_parser("build-mods", help="Build layered NitroFS image from clean ROM + mods/")
+    p_build = sub.add_parser("build-mods", help="Build layered NitroFS image from clean ROM + mods/ or active_mods.json")
     p_build.add_argument("--rom", required=True, type=Path, help="Path to clean base .nds ROM")
-    p_build.add_argument("--mods-dir", required=True, type=Path, help="Directory containing mod folders")
+    build_mods_src = p_build.add_mutually_exclusive_group(required=True)
+    build_mods_src.add_argument("--mods-dir", type=Path, help="Directory containing mod folders")
+    build_mods_src.add_argument("--mods-manifest", type=Path, help="Path to active_mods.json manifest")
     p_build.add_argument("--out-fnt", required=True, type=Path, help="Output FNT binary path")
     p_build.add_argument("--out-fat", required=True, type=Path, help="Output FAT binary path")
     p_build.add_argument("--out-payload", type=Path, default=None, help="Output merged payload binary path (defaults to <out_fat_dir>/payload.bin)")
@@ -597,7 +686,9 @@ def main():
 
     p_build_rom = sub.add_parser("build-rom", help="Build patched .nds ROM preserving executable banks and file IDs (replacement-only)")
     p_build_rom.add_argument("--rom", required=True, type=Path, help="Path to clean base .nds ROM")
-    p_build_rom.add_argument("--mods-dir", required=True, type=Path, help="Directory containing mod folders")
+    build_rom_src = p_build_rom.add_mutually_exclusive_group(required=True)
+    build_rom_src.add_argument("--mods-dir", type=Path, help="Directory containing mod folders")
+    build_rom_src.add_argument("--mods-manifest", type=Path, help="Path to active_mods.json manifest")
     p_build_rom.add_argument("--out-rom", required=True, type=Path, help="Output patched .nds ROM path")
     p_build_rom.add_argument("--strict-existing-only", action="store_true", help="Reject mods that add new NitroFS paths (always enforced for build-rom)")
 
@@ -623,9 +714,16 @@ def main():
     elif args.command == "build-mods":
         rom = args.rom.read_bytes()
         fs = NitroFS.from_rom(rom)
-        applied = fs.apply_layered_mods(
-            args.mods_dir,
-            strict_existing_only=args.strict_existing_only,
+        applied = (
+            fs.apply_mods_manifest(
+                args.mods_manifest,
+                strict_existing_only=args.strict_existing_only,
+            )
+            if args.mods_manifest
+            else fs.apply_layered_mods(
+                args.mods_dir,
+                strict_existing_only=args.strict_existing_only,
+            )
         )
         for mod_id, count in applied:
             print(f"[sky_mod_packer] Applied mod '{mod_id}': {count} files overridden")
@@ -641,9 +739,16 @@ def main():
     elif args.command == "build-rom":
         rom = args.rom.read_bytes()
         fs = NitroFS.from_rom(rom)
-        applied = fs.apply_layered_mods(
-            args.mods_dir,
-            strict_existing_only=True,
+        applied = (
+            fs.apply_mods_manifest(
+                args.mods_manifest,
+                strict_existing_only=True,
+            )
+            if args.mods_manifest
+            else fs.apply_layered_mods(
+                args.mods_dir,
+                strict_existing_only=True,
+            )
         )
         for mod_id, count in applied:
             print(f"[sky_mod_packer] Applied mod '{mod_id}': {count} files overridden")

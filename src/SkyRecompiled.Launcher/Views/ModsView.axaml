@@ -30,10 +30,10 @@
             </Grid>
         </Border>
 
-        <!-- Truthful Phase-2 boundary note -->
+        <!-- Runtime mounting status note -->
         <Border Grid.Row="1" Background="#1E2538" BorderBrush="#3B82F6" BorderThickness="1"
                 CornerRadius="8" Padding="12,8" Margin="0,0,0,12">
-            <TextBlock Text="Layers are validated, ordered (higher priority wins; ID breaks ties), and exported to active_mods.json. Automatic runtime NitroFS mounting into nds_runner is tracked in Milestone 4 Phase 2."
+            <TextBlock Text="Enabled layers are validated, ordered (higher priority wins; ID breaks ties), exported to active_mods.json, and mounted in-memory by nds_runner at launch without modifying your clean ROM or recompiling banks (replacement of existing NitroFS files only)."
                        FontSize="12" Foreground="#BAC2DE" TextWrapping="Wrap"/>
         </Border>
 

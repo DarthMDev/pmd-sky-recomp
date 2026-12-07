@@ -321,7 +321,14 @@ public partial class MainViewModel : ViewModelBase
 
         try
         {
-            var proc = RomPreparationService.LaunchGame(RomPath, line => LogsSaves.AppendLogLine(line));
+            Mods.RefreshMods();
+            var manifestPath = Mods.EnabledCount > 0
+                ? RomPreparationService.GetActiveModsManifestPath()
+                : null;
+            var proc = RomPreparationService.LaunchGame(
+                RomPath,
+                line => LogsSaves.AppendLogLine(line),
+                manifestPath);
             _activeProcess = proc;
             IsGameRunning = true;
             int exitedHandled = 0;

@@ -44,6 +44,7 @@ add_library(sky_runtime_enhancements STATIC
     "${CMAKE_CURRENT_LIST_DIR}/../ui/settings_overlay.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../ui/remaster_hud.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../ui/guest_ui_state.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../nitrofs/nitrofs_mod_loader.cpp"
     "${SKY_NDSRECOMP_DIR}/../recomp-ui/src/common/recomp_runtime_ui.c"
 )
 target_compile_features(sky_runtime_enhancements PUBLIC cxx_std_20)

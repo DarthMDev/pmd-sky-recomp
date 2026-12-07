@@ -15,6 +15,7 @@ add_library(sky_runtime_enhancements STATIC
     "${CMAKE_CURRENT_LIST_DIR}/ui/settings_overlay.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/ui/remaster_hud.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/ui/guest_ui_state.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/nitrofs/nitrofs_mod_loader.cpp"
     "${NDS_RECOMP_UI_ROOT}/src/common/recomp_runtime_ui.c"
 )
 target_compile_features(sky_runtime_enhancements PUBLIC cxx_std_20)
@@ -65,3 +66,12 @@ else()
     target_compile_options(milestone3_runtime_test PRIVATE -UNDEBUG)
 endif()
 add_test(NAME milestone3_runtime_test COMMAND milestone3_runtime_test)
+
+add_executable(nitrofs_runtime_test "${PROJECT_SOURCE_DIR}/tests/nitrofs_runtime_test.cpp")
+target_link_libraries(nitrofs_runtime_test PRIVATE sky_runtime_enhancements)
+if(MSVC)
+    target_compile_options(nitrofs_runtime_test PRIVATE /UNDEBUG)
+else()
+    target_compile_options(nitrofs_runtime_test PRIVATE -UNDEBUG)
+endif()
+add_test(NAME nitrofs_runtime_test COMMAND nitrofs_runtime_test)

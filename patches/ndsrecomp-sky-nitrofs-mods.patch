@@ -1,0 +1,102 @@
+diff --git a/runner/src/main.cpp b/runner/src/main.cpp
+index 4375eb7..8bbee97 100644
+--- a/runner/src/main.cpp
++++ b/runner/src/main.cpp
+@@ -65,6 +65,7 @@
+ #include "execution_model.h"
+ #include "coverage_manifest.h"
+ #include "title_patches.h"
++#include "nitrofs/nitrofs_mod_loader.hpp"
+ #if defined(NDS_HAVE_COMPUTE_RENDERER)
+ #include "melonds_compute/ComputeHost.h"
+ #endif
+@@ -436,6 +437,8 @@ int main(int argc, char** argv) {
+     std::string cli_diagnostics_dir;
+     std::string cli_diagnostics_interval_ms;
+     std::string cli_runtime_settings_path;
++    std::string cli_mods_manifest;
++    std::string cli_mods_dir;
+     // beads-yjp.28: where the Tier-3 coverage manifest lands. Empty means
+     // "derive it" (next to the save, else next to the ROM). Written on every
+     // exit path, with no flag required, so a player's ordinary session yields
+@@ -522,6 +525,10 @@ int main(int argc, char** argv) {
+             cli_diagnostics_interval_ms = argv[++i];
+         } else if (a == "--runtime-settings-path" && i + 1 < argc) {
+             cli_runtime_settings_path = argv[++i];
++        } else if (a == "--mods-manifest" && i + 1 < argc) {
++            cli_mods_manifest = argv[++i];
++        } else if (a == "--mods-dir" && i + 1 < argc) {
++            cli_mods_dir = argv[++i];
+         } else if (a == "--coverage-manifest" && i + 1 < argc) {
+             cli_coverage_manifest = argv[++i];
+         } else if (a == "--no-coverage-manifest") {
+@@ -705,6 +712,7 @@ int main(int argc, char** argv) {
+                 "[--diagnostics on|off] [--diagnostics-dir dir] "
+                 "[--diagnostics-interval-ms ms] "
+                 "[--runtime-settings-path FILE] "
++                "[--mods-manifest FILE|--mods-dir DIR] "
+                 "[--coverage-manifest out.json|--no-coverage-manifest] "
+                 "[--firmware-path firmware.bin] "
+                 "[--firmware-state-path mutable-firmware.bin] "
+@@ -784,6 +792,11 @@ int main(int argc, char** argv) {
+                      "--save-path and --no-save cannot be used together\n");
+         return 2;
+     }
++    if (!cli_mods_manifest.empty() && !cli_mods_dir.empty()) {
++        std::fprintf(stderr,
++                     "--mods-manifest and --mods-dir cannot be used together\n");
++        return 2;
++    }
+ 
+     if (config_explicit || std::filesystem::exists(config_path)) {
+         std::string config_error;
+@@ -1759,6 +1772,49 @@ int main(int argc, char** argv) {
+             return 1;
+         }
+     }
++    if (!cli_mods_manifest.empty() || !cli_mods_dir.empty()) {
++        if (rom.empty()) {
++            std::fprintf(stderr,
++                         "refusing to start: NitroFS mod mounting requires --rom\n");
++            return 1;
++        }
++        skyrecomp::nitrofs::ModApplySummary mod_summary;
++        std::string mod_error;
++        const bool mods_ok = !cli_mods_manifest.empty()
++            ? skyrecomp::nitrofs::apply_mods_from_manifest(
++                  rom, std::filesystem::path(cli_mods_manifest), &mod_summary, &mod_error)
++            : skyrecomp::nitrofs::apply_mods_from_directory(
++                  rom, std::filesystem::path(cli_mods_dir), &mod_summary, &mod_error);
++        if (!mods_ok) {
++            std::fprintf(stderr, "[mods] ERROR: %s\n", mod_error.c_str());
++            std::fprintf(stderr, "refusing to start: NitroFS mod mounting failed\n");
++            return 1;
++        }
++        std::fprintf(
++            stderr,
++            "[mods] mounted %zu layer(s), %zu file(s) overridden (base SHA-1 %s preserved, ROM %zu -> %zu bytes, used %u bytes)\n",
++            mod_summary.layers_applied,
++            mod_summary.files_overridden,
++            rom_sha1.c_str(),
++            mod_summary.original_rom_size,
++            mod_summary.patched_rom_size,
++            mod_summary.patched_used_rom_size);
++        for (const auto& [layer_id, count] : mod_summary.per_layer_counts) {
++            std::fprintf(stderr, "[mods] layer '%s': %zu file(s)\n",
++                         layer_id.c_str(), count);
++        }
++        for (const auto& conflict : mod_summary.conflicts) {
++            std::string chain_str;
++            for (size_t i = 0; i < conflict.mod_chain.size(); ++i) {
++                if (i > 0) chain_str += " -> ";
++                chain_str += conflict.mod_chain[i];
++            }
++            std::fprintf(stderr, "[mods] conflict '%s': %s (winner: %s)\n",
++                         conflict.virtual_path.c_str(),
++                         chain_str.c_str(),
++                         conflict.winner_id.c_str());
++        }
++    }
+     std::string execution_error;
+     if (!nds_execution_model_select(cli_execution_model, rom_sha1, execution_error)) {
+         std::fprintf(stderr, "refusing to start: %s\n", execution_error.c_str());

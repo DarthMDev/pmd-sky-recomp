@@ -178,6 +178,22 @@ internal static class Program
             Assert(RomPreparationService.TryLoadPreferences(out var recovered, out _, lockedSettings), "Overwrite without merge recovers unreadable settings.toml");
             AssertEqual(recovered.RescueEndpoint, LauncherPreferences.DefaultRescueEndpoint, "Recovered default endpoint");
         }
+
+        // Launch argument generation with and without --mods-manifest
+        var argsNoMods = RomPreparationService.BuildLaunchArguments(
+            "/tmp/console", "/tmp/game.toml", "/tmp/sky.nds", "/tmp/pmdsky.sav", "/tmp/savestates", "/tmp/sky_settings.toml");
+        Assert(!argsNoMods.Contains("--mods-manifest"), "No --mods-manifest when null");
+
+        var argsBlankMods = RomPreparationService.BuildLaunchArguments(
+            "/tmp/console", "/tmp/game.toml", "/tmp/sky.nds", "/tmp/pmdsky.sav", "/tmp/savestates", "/tmp/sky_settings.toml", "   ");
+        Assert(!argsBlankMods.Contains("--mods-manifest"), "No --mods-manifest when whitespace");
+
+        var argsWithMods = RomPreparationService.BuildLaunchArguments(
+            "/tmp/console", "/tmp/game.toml", "/tmp/sky.nds", "/tmp/pmdsky.sav", "/tmp/savestates", "/tmp/sky_settings.toml", "/tmp/active_mods.json");
+        Assert(argsWithMods.Count >= 2 &&
+               argsWithMods[^2] == "--mods-manifest" &&
+               argsWithMods[^1] == "/tmp/active_mods.json",
+               "Appends --mods-manifest <path> when active mods exist");
     }
 
     private static void TestLocateEngineBinaries()

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import json
 import struct
 import sys
 import tempfile
@@ -196,10 +197,82 @@ class TestNitroFSSynthetic(unittest.TestCase):
         self.assertEqual(reparsed.files["root.bin"], b"ROOT_ORIGINAL")
         self.assertEqual(reparsed.files["data/long.bin"], b"TINY")
         self.assertEqual(reparsed.files["data/short.bin"], b"MUCH_LONGER_REPLACEMENT_DATA")
+        self.assertEqual(len(patched_rom) & (len(patched_rom) - 1), 0)
         used_sz = struct.unpack_from("<I", patched_rom, 0x80)[0]
-        self.assertEqual(used_sz, len(patched_rom))
+        self.assertLessEqual(used_sz, len(patched_rom))
+        self.assertEqual(patched_rom[used_sz:], b"\xff" * (len(patched_rom) - used_sz))
         hdr_crc = struct.unpack_from("<H", patched_rom, 0x15E)[0]
         self.assertEqual(hdr_crc, _nds_crc16(patched_rom[:0x15E]))
+
+        unpadded = fs.build_patched_rom(base_rom, pad_to_power_of_two=False)
+        self.assertEqual(struct.unpack_from("<I", unpadded, 0x80)[0], len(unpadded))
+
+    def test_build_patched_rom_updates_device_capacity_across_power_of_two(self):
+        base = bytearray(synthetic_rom({"data/payload.bin": b"INIT"}))
+        # Resize synthetic base to 128 KiB power-of-two capacity (0x20000 -> header[0x14] == 0)
+        base.extend(b"\xff" * (0x20000 - len(base)))
+        base[0x14] = 0
+        struct.pack_into("<H", base, 0x15E, _nds_crc16(bytes(base[:0x15E])))
+
+        fs = NitroFS.from_rom(bytes(base))
+        fs.files["data/payload.bin"] = b"\x55" * 132000  # Forces > 128 KiB -> 256 KiB (cap byte == 1)
+        patched = fs.build_patched_rom(bytes(base))
+        self.assertEqual(len(patched), 0x40000)
+        self.assertEqual(patched[0x14], 1)
+        used_sz = struct.unpack_from("<I", patched, 0x80)[0]
+        self.assertGreater(used_sz, 0x20000)
+        self.assertLessEqual(used_sz, 0x40000)
+        self.assertEqual(struct.unpack_from("<H", patched, 0x15E)[0], _nds_crc16(patched[:0x15E]))
+
+    def test_apply_mods_manifest_ordering_validation_and_conflicts(self):
+        base_rom = synthetic_rom({"data/file.bin": b"base", "data/other.bin": b"other"})
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            mod_a = root / "mods" / "a_mod"
+            mod_z = root / "mods" / "z_mod"
+            (mod_a / "romfs" / "data").mkdir(parents=True)
+            (mod_z / "romfs" / "data").mkdir(parents=True)
+            (mod_a / "romfs" / "data" / "file.bin").write_bytes(b"FROM_A")
+            (mod_z / "romfs" / "data" / "file.bin").write_bytes(b"FROM_Z")
+
+            manifest = root / "active_mods.json"
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "enabled_mods": [
+                            {"id": "z_mod", "priority": 20, "folder": "mods/z_mod"},
+                            {"id": "a_mod", "priority": 20, "folder": str(mod_a)},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            fs = NitroFS.from_rom(base_rom)
+            applied = fs.apply_mods_manifest(manifest, strict_existing_only=True)
+            self.assertEqual(applied, [("a_mod", 1), ("z_mod", 1)])
+            self.assertEqual(fs.files["data/file.bin"], b"FROM_Z")
+            self.assertEqual(fs.files["data/other.bin"], b"other")
+            self.assertEqual(fs.last_conflicts, {"data/file.bin": ["a_mod", "z_mod"]})
+
+            bad_version = root / "bad_ver.json"
+            bad_version.write_text(json.dumps({"version": 2, "enabled_mods": []}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "version == 1"):
+                NitroFS.from_rom(base_rom).apply_mods_manifest(bad_version, strict_existing_only=True)
+
+            (mod_a / "romfs" / "data" / "new_file.bin").write_bytes(b"NEW")
+            with self.assertRaisesRegex(ValueError, "cannot add new NitroFS path"):
+                NitroFS.from_rom(base_rom).apply_mods_manifest(manifest, strict_existing_only=True)
+            (mod_a / "romfs" / "data" / "new_file.bin").unlink()
+
+            if sys.platform != "win32":
+                outside = root / "outside.bin"
+                outside.write_bytes(b"OUT")
+                (mod_a / "romfs" / "data" / "file.bin").unlink()
+                (mod_a / "romfs" / "data" / "file.bin").symlink_to(outside)
+                with self.assertRaisesRegex(ValueError, "Symlinks are not allowed"):
+                    NitroFS.from_rom(base_rom).apply_mods_manifest(manifest, strict_existing_only=True)
 
     def test_strict_existing_only_rejects_added_files(self):
         fs = NitroFS.from_rom(synthetic_rom({"data/existing.bin": b"ok"}))
