@@ -161,6 +161,42 @@ std::string latin1_to_utf8(std::string_view latin1) {
     return out;
 }
 
+#if !defined(_WIN32)
+bool read_fd_bounded(int fd,
+                     const std::string& label,
+                     size_t max_bytes,
+                     std::vector<uint8_t>* out,
+                     std::string* error) {
+    struct stat sb {};
+    if (::fstat(fd, &sb) != 0) {
+        return set_error(error, "Cannot stat opened file '" + label + "': " + std::strerror(errno));
+    }
+    if (!S_ISREG(sb.st_mode)) {
+        return set_error(error, "Expected regular file at '" + label + "'");
+    }
+    if (sb.st_size < 0 || static_cast<uint64_t>(sb.st_size) > max_bytes) {
+        return set_error(error, "File exceeds size limit (" + std::to_string(max_bytes) +
+                                " bytes): '" + label + "'");
+    }
+    const size_t file_sz = static_cast<size_t>(sb.st_size);
+    out->resize(file_sz);
+    size_t offset = 0;
+    while (offset < file_sz) {
+        const ssize_t n = ::read(fd, out->data() + offset, file_sz - offset);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return set_error(error, "Failed to read '" + label + "': " + std::strerror(errno));
+        }
+        if (n == 0) break;
+        offset += static_cast<size_t>(n);
+    }
+    if (offset != file_sz) {
+        return set_error(error, "Failed to read complete contents of '" + label + "'");
+    }
+    return true;
+}
+#endif
+
 bool read_regular_file_nofollow(const std::filesystem::path& path,
                               size_t max_bytes,
                               std::vector<uint8_t>* out,
@@ -182,40 +218,9 @@ bool read_regular_file_nofollow(const std::filesystem::path& path,
     if (fd < 0) {
         return set_error(error, "Failed to open '" + path_to_utf8(path) + "': " + std::strerror(errno));
     }
-    struct stat sb {};
-    if (::fstat(fd, &sb) != 0) {
-        const int err_no = errno;
-        ::close(fd);
-        return set_error(error, "Cannot stat opened file '" + path_to_utf8(path) + "': " + std::strerror(err_no));
-    }
-    if (!S_ISREG(sb.st_mode)) {
-        ::close(fd);
-        return set_error(error, "Expected regular file at '" + path_to_utf8(path) + "'");
-    }
-    if (sb.st_size < 0 || static_cast<uint64_t>(sb.st_size) > max_bytes) {
-        ::close(fd);
-        return set_error(error, "File exceeds size limit (" + std::to_string(max_bytes) +
-                                " bytes): '" + path_to_utf8(path) + "'");
-    }
-    const size_t file_sz = static_cast<size_t>(sb.st_size);
-    out->resize(file_sz);
-    size_t offset = 0;
-    while (offset < file_sz) {
-        const ssize_t n = ::read(fd, out->data() + offset, file_sz - offset);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            const int err_no = errno;
-            ::close(fd);
-            return set_error(error, "Failed to read '" + path_to_utf8(path) + "': " + std::strerror(err_no));
-        }
-        if (n == 0) break;
-        offset += static_cast<size_t>(n);
-    }
+    const bool ok = read_fd_bounded(fd, path_to_utf8(path), max_bytes, out, error);
     ::close(fd);
-    if (offset != file_sz) {
-        return set_error(error, "Failed to read complete contents of '" + path_to_utf8(path) + "'");
-    }
-    return true;
+    return ok;
 #else
     const auto file_sz = std::filesystem::file_size(path, ec);
     if (ec) {
@@ -261,6 +266,48 @@ bool read_layer_file_contained(const std::filesystem::path& layer_folder,
                                 path_to_utf8(romfs_dir) + "'");
     }
 
+#if !defined(_WIN32)
+    std::vector<std::string> parts;
+    for (const auto& part : rel_romfs_path) {
+        const std::string p = path_to_utf8(part);
+        if (p.empty() || p == "." || p == "..") {
+            return set_error(error, "Invalid relative path component in mod layer");
+        }
+        parts.push_back(p);
+    }
+    if (parts.empty()) {
+        return set_error(error, "Empty relative path in mod layer");
+    }
+
+    int dir_fd = ::open(romfs_dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (dir_fd < 0) {
+        return set_error(error, "Cannot open mod romfs directory '" + path_to_utf8(romfs_dir) +
+                                "': " + std::strerror(errno));
+    }
+    for (size_t i = 0; i + 1 < parts.size(); ++i) {
+        const int next_fd = ::openat(dir_fd, parts[i].c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        ::close(dir_fd);
+        if (next_fd < 0) {
+            return set_error(error, "Cannot traverse mod directory '" + parts[i] +
+                                    "': " + std::strerror(errno));
+        }
+        dir_fd = next_fd;
+    }
+    const int file_fd = ::openat(dir_fd, parts.back().c_str(), O_RDONLY | O_NOFOLLOW);
+    ::close(dir_fd);
+    if (file_fd < 0) {
+        const int err_no = errno;
+        if (err_no == ELOOP) {
+            return set_error(error, "Symlinks are not allowed in mod layers: '" +
+                                    path_to_utf8(rel_romfs_path) + "'");
+        }
+        return set_error(error, "Failed to open '" + path_to_utf8(rel_romfs_path) +
+                                "': " + std::strerror(err_no));
+    }
+    const bool ok = read_fd_bounded(file_fd, path_to_utf8(rel_romfs_path), max_bytes, out, error);
+    ::close(file_fd);
+    return ok;
+#else
     std::filesystem::path cur = romfs_dir;
     for (const auto& part : rel_romfs_path) {
         if (part.empty() || part == "." || part == "..") {
@@ -276,6 +323,7 @@ bool read_layer_file_contained(const std::filesystem::path& layer_folder,
         }
     }
     return read_regular_file_nofollow(cur, max_bytes, out, error);
+#endif
 }
 
 // ── Strict RFC-8259 JSON parser (for active_mods.json) ──────────────────────
@@ -652,23 +700,55 @@ bool parse_toml_int(std::string_view raw,
          (raw.front() == '\'' && raw.back() == '\''))) {
         unquoted = trim_ascii(raw.substr(1, raw.size() - 2));
     }
-    if (unquoted.empty()) {
+    if (unquoted.empty() || unquoted == "true" || unquoted == "false") {
         return set_error(error, "Invalid mod priority in " + toml_path);
     }
-    const std::string s(unquoted);
-    if (s == "true" || s == "false") {
-        return set_error(error, "Invalid mod priority in " + toml_path + ": " + s);
+
+    std::string normalized;
+    normalized.reserve(unquoted.size());
+    for (size_t i = 0; i < unquoted.size(); ++i) {
+        const char c = unquoted[i];
+        if (c == '_') {
+            if (i == 0 || i + 1 >= unquoted.size() ||
+                !std::isdigit(static_cast<unsigned char>(unquoted[i - 1])) ||
+                !std::isdigit(static_cast<unsigned char>(unquoted[i + 1]))) {
+                return set_error(error, "Invalid mod priority in " + toml_path + ": " + std::string(unquoted));
+            }
+            continue;
+        }
+        normalized.push_back(c);
     }
+
     errno = 0;
     char* endptr = nullptr;
-    long long val = std::strtoll(s.c_str(), &endptr, 10);
-    if (errno != 0 || endptr != s.c_str() + s.size() ||
+    long long val = std::strtoll(normalized.c_str(), &endptr, 10);
+    if (errno != 0 || endptr != normalized.c_str() + normalized.size() ||
         val < std::numeric_limits<int>::min() ||
         val > std::numeric_limits<int>::max()) {
-        return set_error(error, "Invalid mod priority in " + toml_path + ": " + s);
+        return set_error(error, "Invalid mod priority in " + toml_path + ": " + std::string(unquoted));
     }
     out = static_cast<int>(val);
     return true;
+}
+
+bool decode_toml_key(std::string_view raw_key,
+                     const std::string& toml_path,
+                     std::string& out_key,
+                     std::string* error) {
+    if (raw_key.size() >= 2 &&
+        ((raw_key.front() == '"' && raw_key.back() == '"') ||
+         (raw_key.front() == '\'' && raw_key.back() == '\''))) {
+        return unquote_toml_string(raw_key, toml_path, "key", out_key, error);
+    }
+    for (char c : raw_key) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '_' || c == '-';
+        if (!ok) {
+            return set_error(error, "Invalid mod.toml key '" + std::string(raw_key) + "' in " + toml_path);
+        }
+    }
+    out_key = std::string(raw_key);
+    return !out_key.empty();
 }
 
 bool parse_toml_bool(std::string_view raw,
@@ -753,11 +833,13 @@ bool parse_mod_toml(const std::filesystem::path& toml_path,
         }
         if (in_section) continue;
 
-        const std::string_view key = trim_ascii(stripped.substr(0, eq));
+        const std::string_view raw_key = trim_ascii(stripped.substr(0, eq));
         const std::string_view val = trim_ascii(stripped.substr(eq + 1));
-        if (key.empty() || val.empty()) {
+        if (raw_key.empty() || val.empty()) {
             return set_error(error, "Invalid mod.toml key/value in " + toml_utf8);
         }
+        std::string key;
+        if (!decode_toml_key(raw_key, toml_utf8, key, error)) return false;
 
         if (key == "id") {
             if (!unquote_toml_string(val, toml_utf8, key, out.id, error)) return false;

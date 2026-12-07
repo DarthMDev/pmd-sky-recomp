@@ -321,16 +321,17 @@ public partial class MainViewModel : ViewModelBase
 
         try
         {
-            if (!Mods.TryRefreshMods(out var modExportError))
+            var refreshed = Mods.TryRefreshMods(out var modExportError);
+            var manifestPath = Mods.EnabledCount > 0
+                ? RomPreparationService.GetActiveModsManifestPath()
+                : null;
+            if (!refreshed && manifestPath != null)
             {
                 StatusMessage = $"Failed to prepare active_mods.json: {modExportError}";
                 ProgressText = "Launch Error";
                 ProgressValue = 0;
                 return Task.CompletedTask;
             }
-            var manifestPath = Mods.EnabledCount > 0
-                ? RomPreparationService.GetActiveModsManifestPath()
-                : null;
             var proc = RomPreparationService.LaunchGame(
                 RomPath,
                 line => LogsSaves.AppendLogLine(line),

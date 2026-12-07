@@ -331,6 +331,24 @@ public static partial class ModManagerService
         if (rawVal.Length >= 2 && ((rawVal[0] == '"' && rawVal[^1] == '"') || (rawVal[0] == '\'' && rawVal[^1] == '\'')))
             unquoted = rawVal[1..^1].Trim();
 
+        if (unquoted.Contains('_'))
+        {
+            var sb = new StringBuilder(unquoted.Length);
+            for (int i = 0; i < unquoted.Length; i++)
+            {
+                char c = unquoted[i];
+                if (c == '_')
+                {
+                    if (i == 0 || i + 1 >= unquoted.Length ||
+                        !char.IsAsciiDigit(unquoted[i - 1]) || !char.IsAsciiDigit(unquoted[i + 1]))
+                        throw new FormatException($"Invalid mod priority in {tomlPath}: {rawVal}");
+                    continue;
+                }
+                sb.Append(c);
+            }
+            unquoted = sb.ToString();
+        }
+
         if (!int.TryParse(unquoted, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
             throw new FormatException($"Invalid mod priority in {tomlPath}: {rawVal}");
         return parsed;

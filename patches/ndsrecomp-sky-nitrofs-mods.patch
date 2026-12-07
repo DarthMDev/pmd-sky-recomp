@@ -1,5 +1,5 @@
 diff --git a/runner/src/main.cpp b/runner/src/main.cpp
-index 4375eb7..8bbee97 100644
+index 4375eb7..9ac2540 100644
 --- a/runner/src/main.cpp
 +++ b/runner/src/main.cpp
 @@ -65,6 +65,7 @@
@@ -19,18 +19,26 @@ index 4375eb7..8bbee97 100644
      // beads-yjp.28: where the Tier-3 coverage manifest lands. Empty means
      // "derive it" (next to the save, else next to the ROM). Written on every
      // exit path, with no flag required, so a player's ordinary session yields
-@@ -522,6 +525,10 @@ int main(int argc, char** argv) {
+@@ -522,6 +525,18 @@ int main(int argc, char** argv) {
              cli_diagnostics_interval_ms = argv[++i];
          } else if (a == "--runtime-settings-path" && i + 1 < argc) {
              cli_runtime_settings_path = argv[++i];
-+        } else if (a == "--mods-manifest" && i + 1 < argc) {
++        } else if (a == "--mods-manifest") {
++            if (i + 1 >= argc || argv[i + 1][0] == '\0') {
++                std::fprintf(stderr, "missing path after --mods-manifest\n");
++                return 2;
++            }
 +            cli_mods_manifest = argv[++i];
-+        } else if (a == "--mods-dir" && i + 1 < argc) {
++        } else if (a == "--mods-dir") {
++            if (i + 1 >= argc || argv[i + 1][0] == '\0') {
++                std::fprintf(stderr, "missing path after --mods-dir\n");
++                return 2;
++            }
 +            cli_mods_dir = argv[++i];
          } else if (a == "--coverage-manifest" && i + 1 < argc) {
              cli_coverage_manifest = argv[++i];
          } else if (a == "--no-coverage-manifest") {
-@@ -705,6 +712,7 @@ int main(int argc, char** argv) {
+@@ -705,6 +720,7 @@ int main(int argc, char** argv) {
                  "[--diagnostics on|off] [--diagnostics-dir dir] "
                  "[--diagnostics-interval-ms ms] "
                  "[--runtime-settings-path FILE] "
@@ -38,7 +46,7 @@ index 4375eb7..8bbee97 100644
                  "[--coverage-manifest out.json|--no-coverage-manifest] "
                  "[--firmware-path firmware.bin] "
                  "[--firmware-state-path mutable-firmware.bin] "
-@@ -784,6 +792,11 @@ int main(int argc, char** argv) {
+@@ -784,6 +800,11 @@ int main(int argc, char** argv) {
                       "--save-path and --no-save cannot be used together\n");
          return 2;
      }
@@ -50,10 +58,11 @@ index 4375eb7..8bbee97 100644
  
      if (config_explicit || std::filesystem::exists(config_path)) {
          std::string config_error;
-@@ -1759,6 +1772,49 @@ int main(int argc, char** argv) {
+@@ -1759,6 +1780,53 @@ int main(int argc, char** argv) {
              return 1;
          }
      }
++    std::string savestate_rom_sha1 = rom_sha1;
 +    if (!cli_mods_manifest.empty() || !cli_mods_dir.empty()) {
 +        if (rom.empty()) {
 +            std::fprintf(stderr,
@@ -71,6 +80,9 @@ index 4375eb7..8bbee97 100644
 +            std::fprintf(stderr, "[mods] ERROR: %s\n", mod_error.c_str());
 +            std::fprintf(stderr, "refusing to start: NitroFS mod mounting failed\n");
 +            return 1;
++        }
++        if (mod_summary.files_overridden > 0) {
++            savestate_rom_sha1 = gba::sha1(rom.data(), rom.size()).hex();
 +        }
 +        std::fprintf(
 +            stderr,
@@ -100,3 +112,33 @@ index 4375eb7..8bbee97 100644
      std::string execution_error;
      if (!nds_execution_model_select(cli_execution_model, rom_sha1, execution_error)) {
          std::fprintf(stderr, "refusing to start: %s\n", execution_error.c_str());
+@@ -1783,7 +1851,7 @@ int main(int argc, char** argv) {
+             : std::filesystem::path(rom_path).filename().string();
+     nds_diagnostics_set_identity(rom_sha1.c_str(), rom_name.c_str(),
+                                  execution_build_id.c_str());
+-    debug_set_savestate_identity(execution_build_id, rom_sha1);
++    debug_set_savestate_identity(execution_build_id, savestate_rom_sha1);
+     nds_arm9_native_prepare_initialize(rom_sha1);
+ #if defined(NDS_MPH_SUBMIT_HLE)
+     if (mph_submit::initialize(rom_sha1.c_str()))
+@@ -1803,9 +1871,9 @@ int main(int argc, char** argv) {
+ #endif
+     }
+ #endif
+-    if (!cli_savestate_dir.empty() && !rom_sha1.empty()) {
++    if (!cli_savestate_dir.empty() && !savestate_rom_sha1.empty()) {
+         frontend_options.savestate_directory =
+-            (std::filesystem::path(cli_savestate_dir) / rom_sha1).string();
++            (std::filesystem::path(cli_savestate_dir) / savestate_rom_sha1).string();
+         // Measurement escape hatch: savestate identity is build-exact
+         // (savestate.cpp load refuses any other build id), which is right for
+         // players but makes a cross-build A/B on a pinned state impossible --
+@@ -1821,7 +1889,7 @@ int main(int argc, char** argv) {
+             (savestate_id_override && savestate_id_override[0])
+                 ? std::string(savestate_id_override) + "-" + nds_execution_model_identity()
+                 : execution_build_id;
+-        frontend_options.savestate_rom_sha1 = rom_sha1;
++        frontend_options.savestate_rom_sha1 = savestate_rom_sha1;
+     }
+     nds_diagnostics_set_versions(NDS_FRAMEWORK_VERSION, NDS_GAME_VERSION);
+     std::string rom_game_code;

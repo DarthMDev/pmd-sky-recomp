@@ -315,6 +315,7 @@ void test_manifest_mounting_precedence_overlays_and_power_of_two() {
     assert(patched[0x14u] == 1u);  // 128 KiB << 1 == 256 KiB
     assert(read32(patched.data() + 0x80u) == summary.patched_used_rom_size);
     assert(summary.patched_used_rom_size > 0x20000u && summary.patched_used_rom_size <= 0x40000u);
+    assert(nds_crc16(reinterpret_cast<const uint8_t*>("123456789"), 9) == 0x4B37u);
     assert(read16(patched.data() + 0x15Eu) == nds_crc16(patched.data(), 0x15Eu));
 
     // Verify FNT file IDs (0,1 = overlays; 2 = root.bin; 3 = target.bin; 4 = untouched.bin) preserved
@@ -348,12 +349,20 @@ void test_directory_discovery_toml_rules() {
     write_bytes(mods_dir / "m1" / "romfs" / "data" / "target.bin", {'L', 'O'});
 
     write_text(mods_dir / "m2" / "mod.toml",
-               "id = \"high\"\npriority = 50\nenabled = true\n");
+               "id = \"high\"\npriority = 1_000\nenabled = true\n");
     write_bytes(mods_dir / "m2" / "romfs" / "data" / "target.bin", {'H', 'I', 'G', 'H', '!'});
 
     write_text(mods_dir / "m3" / "mod.toml",
-               "id = \"disabled_layer\"\npriority = 999\nenabled = false\n");
+               "id = \"disabled_layer\"\npriority = 9_999\nenabled = false\n");
     write_bytes(mods_dir / "m3" / "romfs" / "data" / "target.bin", {'N', 'O'});
+
+    write_text(mods_dir / "m4" / "mod.toml",
+               "id = \"disabled_quoted_double\"\npriority = 99999\n\"enabled\" = false\n");
+    write_bytes(mods_dir / "m4" / "romfs" / "data" / "target.bin", {'N', 'O', '2'});
+
+    write_text(mods_dir / "m5" / "mod.toml",
+               "id = \"disabled_quoted_single\"\npriority = 99999\n'enabled' = false\n");
+    write_bytes(mods_dir / "m5" / "romfs" / "data" / "target.bin", {'N', 'O', '3'});
 
     std::vector<uint8_t> rom = base_rom;
     ModApplySummary summary;
@@ -414,7 +423,7 @@ void test_fail_closed_and_strong_error_safety() {
 
     // 3b. Escaped Unicode \u00E9 folder path (matches System.Text.Json output)
     {
-        const fs::path escaped_mod = tmp.path / "Jos\xC3\xA9 Sky Data" / "mod_u";
+        const fs::path escaped_mod = tmp.path / fs::path(u8"Jos\u00E9 Sky Data") / "mod_u";
         write_bytes(escaped_mod / "romfs" / "data" / "target.bin", {'U', 'N', 'I', 'C'});
         const fs::path escaped_manifest = tmp.path / "escaped.json";
         const std::string raw_utf8 = path_utf8(escaped_mod);
@@ -455,6 +464,14 @@ void test_fail_closed_and_strong_error_safety() {
         std::vector<uint8_t> tiny = {0x00, 0x01};
         std::vector<ModLayerSpec> none;
         assert(!apply_nitrofs_mod_layers(tiny, none, &summary, &err, true));
+
+        // Valid full header whose FAT entry extends beyond the buffer
+        std::vector<uint8_t> bad_fat_rom = base_rom;
+        const uint32_t fat_off = read32(bad_fat_rom.data() + 0x48u);
+        store32(bad_fat_rom.data() + fat_off + 4u, static_cast<uint32_t>(bad_fat_rom.size() + 64u));
+        const std::vector<uint8_t> expected_unchanged = bad_fat_rom;
+        assert(!apply_nitrofs_mod_layers(bad_fat_rom, none, &summary, &err, true));
+        assert(bad_fat_rom == expected_unchanged);
     }
 }
 

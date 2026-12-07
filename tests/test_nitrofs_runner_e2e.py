@@ -500,6 +500,15 @@ class TestNitroFSRunnerE2E(unittest.TestCase):
             self.assertEqual(res_both.returncode, 2, msg=res_both.stderr)
             self.assertIn("--mods-manifest and --mods-dir cannot be used together", res_both.stderr)
 
+            # 6a-2. Missing or empty --mods-manifest / --mods-dir value
+            res_missing_val = self._run_probe(console_dir, rom_path, ["--mods-manifest"])
+            self.assertEqual(res_missing_val.returncode, 2, msg=res_missing_val.stderr)
+            self.assertIn("missing path after --mods-manifest", res_missing_val.stderr)
+
+            res_empty_val = self._run_probe(console_dir, rom_path, ["--mods-dir", ""])
+            self.assertEqual(res_empty_val.returncode, 2, msg=res_empty_val.stderr)
+            self.assertIn("missing path after --mods-dir", res_empty_val.stderr)
+
             # 6b. Missing manifest
             res_missing = self._run_probe(console_dir, rom_path, ["--mods-manifest", str(root / "missing.json")])
             self.assertEqual(res_missing.returncode, 1, msg=res_missing.stderr)
