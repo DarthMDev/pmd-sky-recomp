@@ -273,13 +273,27 @@ def atomic_write_text(path: Path, text: str) -> None:
             tmp_path.unlink(missing_ok=True)
 
 
+def compute_symbols_sha256(symbols_dir: Path) -> str:
+    """Compute a deterministic SHA-256 across all YAML symbol files in symbols_dir."""
+    h = hashlib.sha256()
+    if symbols_dir.is_dir():
+        for yml in sorted(symbols_dir.rglob("*.yml")):
+            rel = yml.relative_to(symbols_dir).as_posix().encode("utf-8")
+            h.update(rel)
+            h.update(b"\x00")
+            h.update(yml.read_bytes())
+            h.update(b"\x00")
+    return h.hexdigest()
+
+
 def is_custom_bank_cache_valid(
     generated_dir: Path,
     rom_sha1: str,
     region: str,
     recompiler_bin: Path,
+    symbols_dir: Path | None = None,
 ) -> bool:
-    """Check whether generated custom ASM banks match the exact ROM, region, and recompiler."""
+    """Check whether generated custom ASM banks match the exact ROM, region, symbols, and recompiler."""
     profile_path = generated_dir / "profile.json"
     if not profile_path.is_file() or not recompiler_bin.is_file():
         return False
@@ -297,6 +311,11 @@ def is_custom_bank_cache_valid(
         return False
     if doc.get("hooks_mode") != "disabled":
         return False
+    resolved_symbols = symbols_dir if symbols_dir is not None else (REPO_ROOT / "third_party" / "pmdsky-debug" / "symbols")
+    if resolved_symbols.is_dir():
+        expected_symbols_sha = compute_symbols_sha256(resolved_symbols)
+        if doc.get("symbols_sha256") != expected_symbols_sha:
+            return False
     recompiler_sha256 = hashlib.sha256(recompiler_bin.read_bytes()).hexdigest()
     if doc.get("recompiler_sha256") != recompiler_sha256:
         return False

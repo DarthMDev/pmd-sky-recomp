@@ -682,8 +682,25 @@ def scan_thumb_code_seeds(
                 off += 4
                 steps += 2
                 continue
-            if hw0 == 0x4770 or (hw0 & 0xFF00) == 0xBD00:
+            if hw0 == 0x4770 or (hw0 & 0xFF00) == 0xBD00 or (hw0 & 0xFF80) == 0x4700:
                 break
+            if (hw0 & 0xF800) == 0xE000:
+                imm11 = hw0 & 0x07FF
+                if imm11 & 0x0400:
+                    imm11 -= 0x0800
+                target = ((to_runtime(base_addr + off) + 4 + (imm11 << 1)) & 0xFFFFFFFF) & ~1
+                if target not in visited and to_buffer_offset(target) is not None:
+                    visited.add(target)
+                    queue.append(target)
+                break
+            if (hw0 & 0xF000) == 0xD000 and (hw0 & 0x0F00) not in (0x0E00, 0x0F00):
+                imm8 = hw0 & 0x00FF
+                if imm8 & 0x80:
+                    imm8 -= 0x100
+                target = ((to_runtime(base_addr + off) + 4 + (imm8 << 1)) & 0xFFFFFFFF) & ~1
+                if target not in visited and to_buffer_offset(target) is not None:
+                    visited.add(target)
+                    queue.append(target)
             off += 2
             steps += 1
     return seeds
@@ -1123,11 +1140,13 @@ def prepare_rom(
     arm9_valid_ranges = [(arm9_ram, bss_start)] + [
         (rt, rt + sz) for rt, _src, sz in arm9_cc_tuples
     ]
+    if not any(lo <= arm9_entry_clean < hi for lo, hi in arm9_valid_ranges):
+        raise ValueError(f"ARM9 entry_pc 0x{arm9_entry:08X} lies outside valid executable ranges")
     arm9_entries, arm9_drs = deduplicate_and_filter(
         arm9_raw_entries, arm9_raw_dr, arm9_valid_ranges
     )
-    if not arm9_entries:
-        raise ValueError("ARM9 produced no valid entry points")
+    if not arm9_entries or not any(addr == arm9_entry_clean for addr, _m, _n in arm9_entries):
+        raise ValueError(f"ARM9 entry_pc 0x{arm9_entry:08X} was excluded from valid entry points")
 
     reg_suffix = f"_{region.lower()}"
     arm9_bin_path = bins_dir / f"sky_arm9_main{reg_suffix}.bin"
@@ -1242,11 +1261,13 @@ def prepare_rom(
     arm7_valid_ranges = [(arm7_ram, a7_al_start)] + [
         (rt, rt + sz) for rt, _src, sz in arm7_cc_tuples
     ]
+    if not any(lo <= arm7_entry_clean < hi for lo, hi in arm7_valid_ranges):
+        raise ValueError(f"ARM7 entry_pc 0x{arm7_entry:08X} lies outside valid executable ranges")
     arm7_entries, arm7_drs = deduplicate_and_filter(
         arm7_raw_entries, arm7_raw_dr, arm7_valid_ranges
     )
-    if not arm7_entries:
-        raise ValueError("ARM7 produced no valid entry points")
+    if not arm7_entries or not any(addr == arm7_entry_clean for addr, _m, _n in arm7_entries):
+        raise ValueError(f"ARM7 entry_pc 0x{arm7_entry:08X} was excluded from valid entry points")
 
     arm7_bin_path = bins_dir / f"sky_arm7_main{reg_suffix}.bin"
     arm7_toml_path = cfgs_dir / f"sky_arm7_main{reg_suffix}.toml"
@@ -1584,6 +1605,20 @@ def main() -> int:
         is_default_gen,
     )
 
+    if args.compile:
+        resolved_out = out_dir.resolve()
+        resolved_gen = gen_dir.resolve()
+        if (
+            resolved_out == resolved_gen
+            or resolved_out.is_relative_to(resolved_gen)
+            or resolved_gen.is_relative_to(resolved_out)
+        ):
+            print(
+                f"[prepare_rom] ERROR: --out-dir ({resolved_out}) and --gen-dir ({resolved_gen}) must not be equal or overlap.",
+                file=sys.stderr,
+            )
+            return 1
+
     sha1, region, banks = prepare_rom(
         args.rom,
         args.symbols_dir,
@@ -1719,35 +1754,38 @@ def main() -> int:
         _atomic_write_text(staging_dir / "profile.json", json.dumps(profile_doc, indent=2) + "\n")
 
         lock_path = gen_dir.parent / f".{gen_dir.name}.lock"
-        lock_fd: Optional[int] = None
-        for _attempt in range(50):
+        with lock_path.open("a+b") as lock_file:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
             try:
-                lock_fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                break
-            except FileExistsError:
-                import time
-                time.sleep(0.1)
-        if lock_fd is None:
-            raise RuntimeError(f"Timed out waiting for generation lock: {lock_path}")
-
-        try:
-            backup_dir: Optional[Path] = None
-            if gen_dir.exists():
-                backup_dir = gen_dir.parent / f".{gen_dir.name}.bak.{os.getpid()}"
-                if backup_dir.exists():
-                    shutil.rmtree(backup_dir)
-                os.replace(gen_dir, backup_dir)
-            try:
-                os.replace(staging_dir, gen_dir)
-            except Exception:
-                if backup_dir is not None and backup_dir.exists() and not gen_dir.exists():
-                    os.replace(backup_dir, gen_dir)
-                raise
-            if backup_dir is not None and backup_dir.exists():
-                shutil.rmtree(backup_dir, ignore_errors=True)
-        finally:
-            os.close(lock_fd)
-            lock_path.unlink(missing_ok=True)
+                backup_dir: Optional[Path] = None
+                if gen_dir.exists():
+                    backup_dir = gen_dir.parent / f".{gen_dir.name}.bak.{os.getpid()}"
+                    if backup_dir.exists():
+                        shutil.rmtree(backup_dir)
+                    os.replace(gen_dir, backup_dir)
+                try:
+                    os.replace(staging_dir, gen_dir)
+                except Exception:
+                    if backup_dir is not None and backup_dir.exists() and not gen_dir.exists():
+                        os.replace(backup_dir, gen_dir)
+                    raise
+                if backup_dir is not None and backup_dir.exists():
+                    shutil.rmtree(backup_dir, ignore_errors=True)
+            finally:
+                if os.name == "nt":
+                    import msvcrt
+                    try:
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+                else:
+                    import fcntl
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
     print(f"[prepare_rom] SUCCESS: All {len(banks)} banks processed cleanly!")
     return 0

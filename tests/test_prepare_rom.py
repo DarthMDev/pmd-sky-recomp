@@ -509,6 +509,12 @@ class TestPrepareRom(unittest.TestCase):
                 lambda r: struct.pack_into("<I", r, ov9_off + 28, 0x0100FFFF),
                 "compressed size mismatch",
             )
+            # ARM9 entry_pc pointing at BSS boundary (outside valid executable ranges)
+            expect_failure(
+                "bad_arm9_entry_bss",
+                lambda r: struct.pack_into("<I", r, 0x24, 0x02000C00),
+                "outside valid executable ranges",
+            )
 
 
 if __name__ == "__main__":

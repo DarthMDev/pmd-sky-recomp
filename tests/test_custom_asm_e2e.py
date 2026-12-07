@@ -533,6 +533,9 @@ class TestCustomAsmProfilesE2E(unittest.TestCase):
             fake_recomp = root / "nds_recompile"
             fake_recomp.write_bytes(b"RECOMP_V1")
             recomp_sha = hashlib.sha256(fake_recomp.read_bytes()).hexdigest()
+            symbols_dir = root / "symbols"
+            write_minimal_symbols(symbols_dir)
+            symbols_sha = build_mod.compute_symbols_sha256(symbols_dir)
             (gen_dir / "sky_arm9_main_na_dispatch.c").write_text("// ok\n", encoding="utf-8")
             (gen_dir / "profile.json").write_text(
                 json.dumps(
@@ -541,6 +544,7 @@ class TestCustomAsmProfilesE2E(unittest.TestCase):
                         "translator_version": build_mod.TRANSLATOR_VERSION,
                         "rom_sha1": sha1,
                         "executable_sha256": "a" * 64,
+                        "symbols_sha256": symbols_sha,
                         "build_fingerprint": "b" * 64,
                         "recompiler_sha256": recomp_sha,
                         "region": "NA",
@@ -552,11 +556,22 @@ class TestCustomAsmProfilesE2E(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            self.assertTrue(build_mod.is_custom_bank_cache_valid(gen_dir, sha1, "NA", fake_recomp))
-            self.assertFalse(build_mod.is_custom_bank_cache_valid(gen_dir, "f" * 40, "NA", fake_recomp))
+            self.assertTrue(build_mod.is_custom_bank_cache_valid(gen_dir, sha1, "NA", fake_recomp, symbols_dir))
+            self.assertFalse(build_mod.is_custom_bank_cache_valid(gen_dir, "f" * 40, "NA", fake_recomp, symbols_dir))
+
+            (symbols_dir / "arm9.yml").write_text(
+                "arm9:\n  address:\n    NA: 0x02000004\n  functions: []\n  data: []\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(
+                build_mod.is_custom_bank_cache_valid(gen_dir, sha1, "NA", fake_recomp, symbols_dir),
+                "Changing arm9.yml must invalidate custom bank cache",
+            )
+            write_minimal_symbols(symbols_dir)
+            self.assertTrue(build_mod.is_custom_bank_cache_valid(gen_dir, sha1, "NA", fake_recomp, symbols_dir))
 
             fake_recomp.write_bytes(b"RECOMP_V2")
-            self.assertFalse(build_mod.is_custom_bank_cache_valid(gen_dir, sha1, "NA", fake_recomp))
+            self.assertFalse(build_mod.is_custom_bank_cache_valid(gen_dir, sha1, "NA", fake_recomp, symbols_dir))
 
             # 4. write_custom_profile_manifest populates isolated profile + registry copy
             fake_runner = root / "nds_runner"

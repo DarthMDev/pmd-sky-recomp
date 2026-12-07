@@ -19,6 +19,8 @@ public partial class MainViewModel : ViewModelBase
     private Process? _activeProcess;
     private CancellationTokenSource? _verifyCts;
 
+    private string? _preferredStartupProfileId;
+
     public MainViewModel()
     {
         Mods = new ModsViewModel();
@@ -36,6 +38,7 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             var remembered = RomPreparationService.LoadSavedRomPath();
+            _preferredStartupProfileId = RomPreparationService.LoadSavedCustomProfileId();
             if (!string.IsNullOrEmpty(remembered) && File.Exists(remembered))
             {
                 _ = InitializeSavedRomAsync(remembered);
@@ -284,7 +287,19 @@ public partial class MainViewModel : ViewModelBase
         {
             var info = await RomPreparationService.VerifyRomAsync(chosenPath, progress, cts.Token);
             if (!cts.IsCancellationRequested)
-                ApplyRomInfo(info);
+            {
+                string? startupRegion = null;
+                if (!string.IsNullOrEmpty(_preferredStartupProfileId))
+                {
+                    startupRegion = _preferredStartupProfileId.StartsWith("custom_eu_", StringComparison.Ordinal)
+                        ? "EU"
+                        : _preferredStartupProfileId.StartsWith("custom_us_", StringComparison.Ordinal)
+                            ? "NA"
+                            : null;
+                    _preferredStartupProfileId = null;
+                }
+                ApplyRomInfo(info, preferredRegion: startupRegion);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -331,7 +346,7 @@ public partial class MainViewModel : ViewModelBase
             StatusMessage = $"Verified Clean ROM: Pokémon Mystery Dungeon: Explorers of Sky [{info.Region}]";
             ProgressText = "Ready to Play";
             ProgressValue = 100;
-            RomPreparationService.SaveRomPath(info.Path);
+            RomPreparationService.SaveRomSelection(info.Path);
         }
         else
         {
@@ -351,7 +366,7 @@ public partial class MainViewModel : ViewModelBase
                 StatusMessage = $"Verified Custom ASM Profile '{matchedProfile.Name}' [{matchedProfile.Region}] (Fixed-address hooks disabled; isolated save profile active).";
                 ProgressText = "Ready to Play";
                 ProgressValue = 100;
-                RomPreparationService.SaveRomPath(info.Path);
+                RomPreparationService.SaveRomSelection(info.Path, matchedProfile.ProfileId);
             }
             else
             {
@@ -474,7 +489,8 @@ public partial class MainViewModel : ViewModelBase
                 return;
 
             var chosenProfilePath = files[0].Path.LocalPath;
-            if (!CustomAsmProfileService.TryLoadProfile(chosenProfilePath, out var candidate, out var loadErr) || candidate == null)
+            var profileContent = File.ReadAllText(chosenProfilePath);
+            if (!CustomAsmProfileService.TryParseProfileJson(profileContent, chosenProfilePath, out var candidate, out var loadErr) || candidate == null)
             {
                 StatusMessage = loadErr ?? "Invalid custom ASM profile JSON.";
                 return;
@@ -485,7 +501,7 @@ public partial class MainViewModel : ViewModelBase
                 return;
             }
 
-            var registered = CustomAsmProfileService.RegisterProfile(chosenProfilePath);
+            var registered = CustomAsmProfileService.RegisterProfileFromContent(profileContent, chosenProfilePath);
             if (!string.IsNullOrEmpty(RomSha1) &&
                 !string.Equals(RomSha1, registered.RomSha1, StringComparison.OrdinalIgnoreCase))
             {

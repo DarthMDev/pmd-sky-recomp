@@ -198,12 +198,37 @@ public class RomPreparationService
         return null;
     }
 
+    public static string? LoadSavedCustomProfileId(string? settingsFile = null)
+    {
+        try
+        {
+            var settings = LoadSettings(settingsFile);
+            if (settings.TryGetValue("custom_profile_id", out var val) &&
+                CustomAsmProfileService.IsValidProfileId(val))
+            {
+                return val;
+            }
+        }
+        catch
+        {
+            // Ignore any permission or read issues
+        }
+        return null;
+    }
+
     public static void SaveRomPath(string romPath, string? settingsFile = null)
+        => SaveRomSelection(romPath, customProfileId: null, settingsFile: settingsFile);
+
+    public static void SaveRomSelection(string romPath, string? customProfileId = null, string? settingsFile = null)
     {
         try
         {
             var settings = LoadSettings(settingsFile);
             settings["rom_path"] = romPath;
+            if (!string.IsNullOrWhiteSpace(customProfileId))
+                settings["custom_profile_id"] = customProfileId.Trim();
+            else
+                settings.Remove("custom_profile_id");
             SaveSettingsAtomic(settings, settingsFile);
         }
         catch
@@ -217,7 +242,9 @@ public class RomPreparationService
         try
         {
             var settings = LoadSettings(settingsFile);
-            if (settings.Remove("rom_path"))
+            var changed = settings.Remove("rom_path");
+            changed |= settings.Remove("custom_profile_id");
+            if (changed)
                 SaveSettingsAtomic(settings, settingsFile);
         }
         catch

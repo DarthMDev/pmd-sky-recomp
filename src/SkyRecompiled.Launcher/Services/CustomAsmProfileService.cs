@@ -125,6 +125,13 @@ public static class CustomAsmProfileService
                 return false;
             }
 
+            var expectedProfileId = $"custom_{(region == "EU" ? "eu" : "us")}_{romSha1![..12]}";
+            if (!string.Equals(profileId, expectedProfileId, StringComparison.Ordinal))
+            {
+                error = $"Custom profile_id '{profileId}' does not match expected '{expectedProfileId}'.";
+                return false;
+            }
+
             var execSha256 = TryGetString(root, "executable_sha256");
             if (!IsValidHex(execSha256, 64))
             {
@@ -287,6 +294,9 @@ public static class CustomAsmProfileService
         try
         {
             fullRunner = Path.GetFullPath(runnerPath);
+            var linkTarget = new FileInfo(fullRunner).ResolveLinkTarget(returnFinalTarget: true);
+            if (linkTarget != null)
+                fullRunner = Path.GetFullPath(linkTarget.FullName);
         }
         catch
         {
@@ -328,6 +338,14 @@ public static class CustomAsmProfileService
             throw new FileNotFoundException("Custom ASM profile file does not exist.", sourceProfileJsonPath);
 
         var content = File.ReadAllText(sourceProfileJsonPath);
+        return RegisterProfileFromContent(content, sourceProfileJsonPath, profilesDir);
+    }
+
+    public static CustomAsmProfile RegisterProfileFromContent(
+        string content,
+        string sourceProfileJsonPath,
+        string? profilesDir = null)
+    {
         if (!TryParseProfileJson(content, sourceProfileJsonPath, out var parsed, out var err) || parsed == null)
             throw new InvalidDataException(err ?? "Invalid custom ASM profile JSON.");
 
@@ -374,7 +392,8 @@ public static class CustomAsmProfileService
     public static async Task<(bool Ok, string Error)> ValidateCustomLaunchAsync(
         string romPath,
         CustomAsmProfile profile,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? baseDirOverride = null)
     {
         if (string.IsNullOrWhiteSpace(romPath) || !File.Exists(romPath))
             return (false, "Selected custom ROM file no longer exists on disk.");
@@ -384,6 +403,9 @@ public static class CustomAsmProfileService
 
         if (!File.Exists(profile.RunnerPath))
             return (false, $"Custom ASM runner executable is missing at '{profile.RunnerPath}'. Rebuild the custom profile before launching.");
+
+        if (!IsTrustedRunnerPath(profile.RunnerPath, baseDirOverride))
+            return (false, $"Refusing to launch untrusted runner_path outside SkyRecompiled build/app directories: '{profile.RunnerPath}'.");
 
         if (!string.Equals(profile.HooksMode, "disabled", StringComparison.Ordinal))
             return (false, "Refusing to launch custom ASM profile without hooks_mode = \"disabled\".");
@@ -504,8 +526,9 @@ public static class CustomAsmProfileService
                 $"Custom ASM build failed with exit code {proc.ExitCode}. Inspect Saves & Logs for compiler/validator output.");
         }
 
-        var loaded = FindProfileByRomSha1(romInfo.Sha1, targetProfilesDir, baseDirOverride, preferredRegion: normalizedRegion);
-        if (loaded == null || !loaded.IsRunnerAvailable)
+        var expectedProfileId = $"custom_{(normalizedRegion == "EU" ? "eu" : "us")}_{romInfo.Sha1[..12]}";
+        var builtProfilePath = Path.Combine(targetProfilesDir, expectedProfileId, "profile.json");
+        if (!TryLoadProfile(builtProfilePath, out var loaded, out _) || loaded == null || !loaded.IsRunnerAvailable)
         {
             return new CustomAsmBuildResult(
                 false,

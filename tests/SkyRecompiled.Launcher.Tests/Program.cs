@@ -515,8 +515,11 @@ internal static class Program
         var romSha1 = Convert.ToHexString(SHA1.HashData(romBytes)).ToLowerInvariant();
         var pid = $"custom_us_{romSha1[..12]}";
 
-        var fakeRunner = Path.Combine(tmp.Path, "custom_runner");
-        await File.WriteAllBytesAsync(fakeRunner, new byte[] { 1, 2, 3, 4 });
+        var appBinDir = Path.Combine(tmp.Path, "app_bin");
+        Directory.CreateDirectory(appBinDir);
+        var trustedRunner = Path.Combine(tmp.Path, "build", "runner-custom_us", "nds_runner");
+        Directory.CreateDirectory(Path.GetDirectoryName(trustedRunner)!);
+        await File.WriteAllBytesAsync(trustedRunner, new byte[] { 1, 2, 3, 4 });
 
         var execSha = new string('a', 64);
         var buildFp = new string('b', 64);
@@ -542,10 +545,10 @@ internal static class Program
 
         // 1. Valid registration & discovery by ROM SHA-1 + region filtering
         var validJson = Path.Combine(sourceDir, "profile.json");
-        await File.WriteAllTextAsync(validJson, MakeProfileJson(pid, "disabled", fakeRunner, "NA"));
+        await File.WriteAllTextAsync(validJson, MakeProfileJson(pid, "disabled", trustedRunner, "NA"));
         var euPid = $"custom_eu_{romSha1[..12]}";
         var euJson = Path.Combine(sourceDir, "profile_eu.json");
-        await File.WriteAllTextAsync(euJson, MakeProfileJson(euPid, "disabled", fakeRunner, "EU"));
+        await File.WriteAllTextAsync(euJson, MakeProfileJson(euPid, "disabled", trustedRunner, "EU"));
         var registered = CustomAsmProfileService.RegisterProfile(validJson, profilesDir);
         CustomAsmProfileService.RegisterProfile(euJson, profilesDir);
         AssertEqual(registered.ProfileId, pid, "Registered profile ID");
@@ -556,35 +559,36 @@ internal static class Program
         Assert(found != null && found.ProfileId == pid, "FindProfileByRomSha1 matches NA profile");
         var foundEu = CustomAsmProfileService.FindProfileByRomSha1(romSha1, profilesDir, tmp.Path, preferredRegion: "EU");
         Assert(foundEu != null && foundEu.ProfileId == euPid, "FindProfileByRomSha1 respects preferredRegion=EU");
-        var appBinDir = Path.Combine(tmp.Path, "app_bin");
-        Directory.CreateDirectory(appBinDir);
-        Assert(!CustomAsmProfileService.IsTrustedRunnerPath(fakeRunner, appBinDir),
+        var untrustedRunner = Path.Combine(tmp.Path, "outside_runner");
+        await File.WriteAllBytesAsync(untrustedRunner, new byte[] { 1 });
+        Assert(!CustomAsmProfileService.IsTrustedRunnerPath(untrustedRunner, appBinDir),
             "Arbitrary temp runner_path is not treated as a trusted build/app runner");
-        var trustedRunner = Path.Combine(tmp.Path, "build", "runner-custom_us", "nds_runner");
-        Directory.CreateDirectory(Path.GetDirectoryName(trustedRunner)!);
-        await File.WriteAllBytesAsync(trustedRunner, new byte[] { 1 });
         Assert(CustomAsmProfileService.IsTrustedRunnerPath(trustedRunner, appBinDir),
             "Isolated build/runner-* path is trusted");
 
         // 2. Launch validation passes for unmodified custom ROM, fails closed when ROM changes on disk
-        var (ok1, err1) = await CustomAsmProfileService.ValidateCustomLaunchAsync(fakeRom, registered);
+        var (ok1, err1) = await CustomAsmProfileService.ValidateCustomLaunchAsync(fakeRom, registered, baseDirOverride: appBinDir);
         Assert(ok1 && string.IsNullOrEmpty(err1), "ValidateCustomLaunchAsync accepts matching custom ROM");
 
         var modifiedRom = (byte[])romBytes.Clone();
         modifiedRom[0] ^= 0xFF;
         await File.WriteAllBytesAsync(fakeRom, modifiedRom);
-        var (okMismatch, errMismatch) = await CustomAsmProfileService.ValidateCustomLaunchAsync(fakeRom, registered);
+        var (okMismatch, errMismatch) = await CustomAsmProfileService.ValidateCustomLaunchAsync(fakeRom, registered, baseDirOverride: appBinDir);
         Assert(!okMismatch && errMismatch.Contains("mismatch", StringComparison.OrdinalIgnoreCase),
             "ValidateCustomLaunchAsync rejects stale profile after ROM bytes change");
         await File.WriteAllBytesAsync(fakeRom, romBytes);
 
-        // 3. Reject traversal profile IDs and tampered hooks_mode != "disabled"
+        // 3. Reject traversal, mismatched profile_id, and tampered hooks_mode != "disabled"
         var badIdJson = Path.Combine(sourceDir, "bad_id.json");
-        await File.WriteAllTextAsync(badIdJson, MakeProfileJson("../escape", "disabled", fakeRunner));
+        await File.WriteAllTextAsync(badIdJson, MakeProfileJson("../escape", "disabled", trustedRunner));
         Assert(!CustomAsmProfileService.TryLoadProfile(badIdJson, out _, out _), "Rejects path traversal profile_id");
 
+        var wrongPrefixJson = Path.Combine(sourceDir, "wrong_id.json");
+        await File.WriteAllTextAsync(wrongPrefixJson, MakeProfileJson("custom_us_000000000000", "disabled", trustedRunner));
+        Assert(!CustomAsmProfileService.TryLoadProfile(wrongPrefixJson, out _, out _), "Rejects mismatched profile_id");
+
         var tamperedHooksJson = Path.Combine(sourceDir, "bad_hooks.json");
-        await File.WriteAllTextAsync(tamperedHooksJson, MakeProfileJson(pid, "full", fakeRunner));
+        await File.WriteAllTextAsync(tamperedHooksJson, MakeProfileJson(pid, "full", trustedRunner));
         Assert(!CustomAsmProfileService.TryLoadProfile(tamperedHooksJson, out _, out _),
             "Rejects custom profile with hooks_mode != disabled");
 
