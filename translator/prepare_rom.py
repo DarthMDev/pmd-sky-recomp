@@ -729,20 +729,48 @@ def compute_executable_sha256(banks: List[BankSpec]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def compute_symbols_sha256(symbols_dir: Path) -> str:
+    """Compute a deterministic SHA-256 across all YAML symbol files in symbols_dir."""
+    h = hashlib.sha256()
+    if symbols_dir.is_dir():
+        for yml in sorted(symbols_dir.rglob("*.yml")):
+            rel = yml.relative_to(symbols_dir).as_posix().encode("utf-8")
+            h.update(rel)
+            h.update(b"\x00")
+            h.update(yml.read_bytes())
+            h.update(b"\x00")
+    return h.hexdigest()
+
+
+def compute_configs_sha256(banks: List[BankSpec]) -> str:
+    """Compute a deterministic SHA-256 across all generated bank TOML configs."""
+    h = hashlib.sha256()
+    for b in sorted(banks, key=lambda item: item.bank_name):
+        h.update(b.bank_name.encode("utf-8"))
+        h.update(b"\x00")
+        h.update(b.toml_path.read_bytes())
+        h.update(b"\x00")
+    return h.hexdigest()
+
+
 def compute_build_fingerprint(
     rom_sha1: str,
     executable_sha256: str,
     region: str,
     max_function_bytes: int,
     hooks_mode: str,
+    symbols_sha256: str = "",
+    configs_sha256: str = "",
     recompiler_sha256: Optional[str] = None,
 ) -> str:
-    """Compute a cache-isolation fingerprint covering inputs, translator, options, and hooks."""
+    """Compute a cache-isolation fingerprint covering inputs, symbols, configs, translator, options, and hooks."""
     payload = {
         "schema_version": PROFILE_SCHEMA_VERSION,
         "translator_version": TRANSLATOR_VERSION,
         "rom_sha1": rom_sha1,
         "executable_sha256": executable_sha256,
+        "symbols_sha256": symbols_sha256,
+        "configs_sha256": configs_sha256,
         "region": region,
         "max_function_bytes": max_function_bytes,
         "hooks_mode": hooks_mode,
@@ -915,7 +943,7 @@ def prepare_rom(
         raise ValueError(f"ARM9 autoload list lies outside ARM9 image: [0x{al_list:08X}, 0x{al_list_end:08X})")
     if not (arm9_ram <= al_start <= arm9_end):
         raise ValueError(f"ARM9 autoload start lies outside ARM9 image: 0x{al_start:08X}")
-    if bss_start > bss_end or not (arm9_ram <= bss_start <= arm9_end) or bss_end > NDS_MAIN_RAM_END:
+    if bss_start > bss_end or bss_start < arm9_ram or bss_end > NDS_MAIN_RAM_END:
         raise ValueError(f"Invalid ARM9 BSS range [0x{bss_start:08X}, 0x{bss_end:08X})")
 
     arm9_code_copies: List[Tuple[int, int, int, str]] = []
@@ -1018,7 +1046,21 @@ def prepare_rom(
                 )
         decoded_overlays.append((oid, ram_addr, ram_size, sinit_s, sinit_e, ov_bytes))
         text_lim = (sinit_s - ram_addr) if (ram_addr < sinit_s <= ram_addr + ram_size) else ram_size
-        for t, m, nm in scan_arm_code_seeds(ov_bytes, ram_addr, text_lim, [], f"ov{oid:02d}"):
+        pre_arm_seeds = scan_arm_code_seeds(ov_bytes, ram_addr, text_lim, [], f"ov{oid:02d}")
+        pre_thumb_seeds: List[int] = [t for t, m, _nm in pre_arm_seeds if m == "thumb"]
+        if ram_addr <= sinit_s < sinit_e <= ram_addr + ram_size:
+            for ptr_addr in range(sinit_s, sinit_e, 4):
+                fn_ptr = struct.unpack_from("<I", ov_bytes, ptr_addr - ram_addr)[0]
+                if (fn_ptr & 1) and ram_addr <= (fn_ptr & ~1) < ram_addr + ram_size:
+                    pre_thumb_seeds.append(fn_ptr & ~1)
+        pre_ov_arm_hints, pre_ov_th_hints = collect_call_mode_hints(ov_bytes, ram_addr, [])
+        _, pre_m0 = classify_func_mode(ram_addr, ov_bytes, ram_addr, [], pre_ov_arm_hints, pre_ov_th_hints)
+        if pre_m0 == "thumb":
+            pre_thumb_seeds.append(ram_addr)
+        pre_thumb_call_seeds = scan_thumb_code_seeds(
+            ov_bytes, ram_addr, text_lim, [], pre_thumb_seeds, f"ov{oid:02d}"
+        )
+        for t, m, nm in pre_arm_seeds + pre_thumb_call_seeds:
             if (arm9_ram <= t < bss_start) or (NDS_ITCM_START <= t < NDS_ITCM_END):
                 cross_arm9_seeds.append((t, m, nm))
 
@@ -1099,7 +1141,7 @@ def prepare_rom(
         f"C2S_{region}_ARM9",
         arm9_ram,
         len(arm9_bytes),
-        arm9_entry,
+        arm9_entry_clean,
         arm9_sha1,
         arm9_md5,
         arm9_entries,
@@ -1114,7 +1156,7 @@ def prepare_rom(
             toml_path=arm9_toml_path,
             load_address=arm9_ram,
             size=len(arm9_bytes),
-            entry_pc=arm9_entry,
+            entry_pc=arm9_entry_clean,
             sha1=arm9_sha1,
             shards=16,
             entry_count=len(arm9_entries),
@@ -1217,7 +1259,7 @@ def prepare_rom(
         f"C2S_{region}_ARM7",
         arm7_ram,
         len(arm7_bytes),
-        arm7_entry,
+        arm7_entry_clean,
         arm7_sha1,
         arm7_md5,
         arm7_entries,
@@ -1232,7 +1274,7 @@ def prepare_rom(
             toml_path=arm7_toml_path,
             load_address=arm7_ram,
             size=len(arm7_bytes),
-            entry_pc=arm7_entry,
+            entry_pc=arm7_entry_clean,
             sha1=arm7_sha1,
             shards=4,
             entry_count=len(arm7_entries),
@@ -1345,6 +1387,8 @@ def prepare_rom(
     is_custom_rom = rom_sha1 not in KNOWN_ROMS
     game_code = _extract_rom_game_code(rom)
     executable_sha256 = compute_executable_sha256(banks)
+    symbols_sha256 = compute_symbols_sha256(symbols_dir)
+    configs_sha256 = compute_configs_sha256(banks)
     hooks_mode, hooks, warnings = evaluate_hook_compatibility(
         is_custom_rom, region, banks, decoded_overlays, arm9_ram, len(arm9_bytes)
     )
@@ -1356,7 +1400,13 @@ def prepare_rom(
     extra_overlays = sorted(oid for oid in active_overlays if oid > VANILLA_MAX_OVERLAY_ID)
     has_overlay36 = 36 in active_overlays
     build_fingerprint = compute_build_fingerprint(
-        rom_sha1, executable_sha256, region, 8192, hooks_mode
+        rom_sha1,
+        executable_sha256,
+        region,
+        8192,
+        hooks_mode,
+        symbols_sha256=symbols_sha256,
+        configs_sha256=configs_sha256,
     )
 
     manifest = {
@@ -1364,6 +1414,8 @@ def prepare_rom(
         "translator_version": TRANSLATOR_VERSION,
         "rom_sha1": rom_sha1,
         "executable_sha256": executable_sha256,
+        "symbols_sha256": symbols_sha256,
+        "configs_sha256": configs_sha256,
         "build_fingerprint": build_fingerprint,
         "region": region,
         "title": rom_title_desc,
@@ -1557,6 +1609,8 @@ def main() -> int:
         region,
         args.max_function_bytes,
         manifest_doc["hooks_mode"],
+        symbols_sha256=manifest_doc.get("symbols_sha256", ""),
+        configs_sha256=manifest_doc.get("configs_sha256", ""),
         recompiler_sha256=recompiler_sha256,
     )
     manifest_doc["recompiler_sha256"] = recompiler_sha256
@@ -1638,39 +1692,62 @@ def main() -> int:
             return 1
 
         staged_files = sorted(p.name for p in staging_dir.iterdir() if p.is_file())
-        gen_dir.mkdir(parents=True, exist_ok=True)
-        for existing in list(gen_dir.iterdir()):
-            if existing.is_file() and (
-                existing.name.startswith("sky_") and existing.suffix in (".c", ".h")
-            ):
-                if existing.name not in staged_files:
-                    existing.unlink()
-        for fname in staged_files:
-            os.replace(staging_dir / fname, gen_dir / fname)
+        profile_doc = {
+            "schema_version": PROFILE_SCHEMA_VERSION,
+            "translator_version": TRANSLATOR_VERSION,
+            "rom_sha1": sha1,
+            "executable_sha256": manifest_doc["executable_sha256"],
+            "symbols_sha256": manifest_doc.get("symbols_sha256", ""),
+            "configs_sha256": manifest_doc.get("configs_sha256", ""),
+            "build_fingerprint": compiled_fingerprint,
+            "recompiler_sha256": recompiler_sha256,
+            "max_function_bytes": args.max_function_bytes,
+            "region": region,
+            "is_custom_rom": manifest_doc["is_custom_rom"],
+            "game_code": manifest_doc["game_code"],
+            "hooks_mode": manifest_doc["hooks_mode"],
+            "hooks": manifest_doc["hooks"],
+            "has_overlay36": manifest_doc["has_overlay36"],
+            "active_overlays": manifest_doc["active_overlays"],
+            "extra_overlays": manifest_doc["extra_overlays"],
+            "warnings": manifest_doc["warnings"],
+            "bank_count": len(banks),
+            "extracted_dir": str(out_dir.resolve()),
+            "generated_dir": str(gen_dir.resolve()),
+            "generated_files": staged_files,
+        }
+        _atomic_write_text(staging_dir / "profile.json", json.dumps(profile_doc, indent=2) + "\n")
 
-    profile_doc = {
-        "schema_version": PROFILE_SCHEMA_VERSION,
-        "translator_version": TRANSLATOR_VERSION,
-        "rom_sha1": sha1,
-        "executable_sha256": manifest_doc["executable_sha256"],
-        "build_fingerprint": compiled_fingerprint,
-        "recompiler_sha256": recompiler_sha256,
-        "max_function_bytes": args.max_function_bytes,
-        "region": region,
-        "is_custom_rom": manifest_doc["is_custom_rom"],
-        "game_code": manifest_doc["game_code"],
-        "hooks_mode": manifest_doc["hooks_mode"],
-        "hooks": manifest_doc["hooks"],
-        "has_overlay36": manifest_doc["has_overlay36"],
-        "active_overlays": manifest_doc["active_overlays"],
-        "extra_overlays": manifest_doc["extra_overlays"],
-        "warnings": manifest_doc["warnings"],
-        "bank_count": len(banks),
-        "extracted_dir": str(out_dir.resolve()),
-        "generated_dir": str(gen_dir.resolve()),
-        "generated_files": staged_files,
-    }
-    _atomic_write_text(gen_dir / "profile.json", json.dumps(profile_doc, indent=2) + "\n")
+        lock_path = gen_dir.parent / f".{gen_dir.name}.lock"
+        lock_fd: Optional[int] = None
+        for _attempt in range(50):
+            try:
+                lock_fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                break
+            except FileExistsError:
+                import time
+                time.sleep(0.1)
+        if lock_fd is None:
+            raise RuntimeError(f"Timed out waiting for generation lock: {lock_path}")
+
+        try:
+            backup_dir: Optional[Path] = None
+            if gen_dir.exists():
+                backup_dir = gen_dir.parent / f".{gen_dir.name}.bak.{os.getpid()}"
+                if backup_dir.exists():
+                    shutil.rmtree(backup_dir)
+                os.replace(gen_dir, backup_dir)
+            try:
+                os.replace(staging_dir, gen_dir)
+            except Exception:
+                if backup_dir is not None and backup_dir.exists() and not gen_dir.exists():
+                    os.replace(backup_dir, gen_dir)
+                raise
+            if backup_dir is not None and backup_dir.exists():
+                shutil.rmtree(backup_dir, ignore_errors=True)
+        finally:
+            os.close(lock_fd)
+            lock_path.unlink(missing_ok=True)
 
     print(f"[prepare_rom] SUCCESS: All {len(banks)} banks processed cleanly!")
     return 0

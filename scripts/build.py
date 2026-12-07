@@ -591,6 +591,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.allow_custom_rom and args.without_game_banks:
         parser.error("--allow-custom-rom cannot be combined with --without-game-banks")
+    if args.allow_custom_rom and args.package:
+        parser.error("--package is only supported for clean ROM builds; custom ASM profiles run from their isolated runner directory.")
     if sys.platform == "win32":
         if args.sdl3_sdk is None:
             parser.error("Windows builds require --sdl3-sdk pointing to the extracted SDL3 MinGW SDK.")
@@ -660,7 +662,7 @@ def main() -> None:
         )
         log(f"Custom ASM profile ready: {profile_out}")
 
-    if not args.without_game_banks and (args.package or (not is_custom_build and platform.system() == "Darwin")):
+    if not args.without_game_banks and not is_custom_build and (args.package or platform.system() == "Darwin"):
         log("Packaging macOS application bundle...")
         package_script = REPO_ROOT / "scripts" / "package_macos_app.py"
         if package_script.exists():

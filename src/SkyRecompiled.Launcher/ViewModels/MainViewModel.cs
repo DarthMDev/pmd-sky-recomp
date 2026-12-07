@@ -311,7 +311,7 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
-    private void ApplyRomInfo(RomInfo info)
+    private void ApplyRomInfo(RomInfo info, string? preferredRegion = null)
     {
         RomPath = info.Path;
         RomRegion = info.Region;
@@ -335,7 +335,8 @@ public partial class MainViewModel : ViewModelBase
         }
         else
         {
-            var matchedProfile = CustomAsmProfileService.FindProfileByRomSha1(info.Sha1);
+            var matchedProfile = CustomAsmProfileService.FindProfileByRomSha1(
+                info.Sha1, preferredRegion: preferredRegion);
             if (matchedProfile != null && matchedProfile.IsRunnerAvailable)
             {
                 ActiveCustomProfile = matchedProfile;
@@ -384,6 +385,7 @@ public partial class MainViewModel : ViewModelBase
         if (string.IsNullOrEmpty(RomPath) || IsGameRunning || IsProcessing)
             return;
 
+        var buildRomPath = RomPath;
         var region = SelectedCustomBuildRegionIndex == 1 ? "EU" : "NA";
         _verifyCts?.Cancel();
         _verifyCts?.Dispose();
@@ -398,19 +400,28 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             var result = await CustomAsmProfileService.BuildCustomProfileAsync(
-                RomPath,
+                buildRomPath,
                 region,
                 CustomProfileNameInput,
                 line => LogsSaves.AppendLogLine(line),
                 ct: cts.Token);
-            if (cts.IsCancellationRequested)
+            if (cts.IsCancellationRequested || !ReferenceEquals(_verifyCts, cts) ||
+                !string.Equals(RomPath, buildRomPath, StringComparison.Ordinal))
+            {
                 return;
+            }
 
             if (result.Succeeded && result.Profile != null)
             {
-                var info = await RomPreparationService.VerifyRomAsync(RomPath, ct: cts.Token);
-                ApplyRomInfo(info);
-                StatusMessage = result.Message;
+                var info = await RomPreparationService.VerifyRomAsync(buildRomPath, ct: cts.Token);
+                if (cts.IsCancellationRequested || !ReferenceEquals(_verifyCts, cts) ||
+                    !string.Equals(RomPath, buildRomPath, StringComparison.Ordinal))
+                {
+                    return;
+                }
+                ApplyRomInfo(info, preferredRegion: region);
+                if (IsRomValid && ActiveCustomProfile?.ProfileId == result.Profile.ProfileId)
+                    StatusMessage = result.Message;
             }
             else
             {
@@ -447,22 +458,34 @@ public partial class MainViewModel : ViewModelBase
         if (storageProvider == null || IsGameRunning || IsProcessing)
             return;
 
-        var files = await storageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
-        {
-            Title = "Select Custom ASM profile.json",
-            AllowMultiple = false,
-            FileTypeFilter = new FilePickerFileType[]
-            {
-                new("Custom ASM Profile (profile.json)") { Patterns = new[] { "*.json" } },
-                new("All Files (*.*)") { Patterns = new[] { "*.*" } },
-            },
-        });
-        if (files.Count == 0)
-            return;
-
         try
         {
-            var registered = CustomAsmProfileService.RegisterProfile(files[0].Path.LocalPath);
+            var files = await storageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "Select Custom ASM profile.json",
+                AllowMultiple = false,
+                FileTypeFilter = new FilePickerFileType[]
+                {
+                    new("Custom ASM Profile (profile.json)") { Patterns = new[] { "*.json" } },
+                    new("All Files (*.*)") { Patterns = new[] { "*.*" } },
+                },
+            });
+            if (files.Count == 0)
+                return;
+
+            var chosenProfilePath = files[0].Path.LocalPath;
+            if (!CustomAsmProfileService.TryLoadProfile(chosenProfilePath, out var candidate, out var loadErr) || candidate == null)
+            {
+                StatusMessage = loadErr ?? "Invalid custom ASM profile JSON.";
+                return;
+            }
+            if (!CustomAsmProfileService.IsTrustedRunnerPath(candidate.RunnerPath))
+            {
+                StatusMessage = $"Refusing to import profile with untrusted runner_path outside SkyRecompiled build/app directories: {candidate.RunnerPath}";
+                return;
+            }
+
+            var registered = CustomAsmProfileService.RegisterProfile(chosenProfilePath);
             if (!string.IsNullOrEmpty(RomSha1) &&
                 !string.Equals(RomSha1, registered.RomSha1, StringComparison.OrdinalIgnoreCase))
             {
@@ -476,10 +499,10 @@ public partial class MainViewModel : ViewModelBase
                 return;
             }
 
-            if (!string.IsNullOrEmpty(RomPath) && File.Exists(RomPath))
+            var currentRomPath = RomPath;
+            if (!string.IsNullOrEmpty(currentRomPath) && File.Exists(currentRomPath))
             {
-                var info = await RomPreparationService.VerifyRomAsync(RomPath);
-                ApplyRomInfo(info);
+                await VerifyAndApplyRomAsync(currentRomPath, "Verifying ROM against imported profile...", preservePreviousOnCancel: IsRomValid);
             }
             else
             {
@@ -545,6 +568,7 @@ public partial class MainViewModel : ViewModelBase
 
         try
         {
+            var targetRomPath = RomPath;
             string? customRunnerPath = null;
             string? customSavePath = null;
             string? customSavestateDir = null;
@@ -553,7 +577,15 @@ public partial class MainViewModel : ViewModelBase
             if (launchedCustomProfile != null)
             {
                 var (customOk, customErr) = await CustomAsmProfileService.ValidateCustomLaunchAsync(
-                    RomPath, launchedCustomProfile);
+                    targetRomPath, launchedCustomProfile);
+                if (!string.Equals(RomPath, targetRomPath, StringComparison.Ordinal) ||
+                    !ReferenceEquals(ActiveCustomProfile, launchedCustomProfile))
+                {
+                    StatusMessage = "Launch cancelled: ROM selection changed during pre-launch verification.";
+                    ProgressText = "Launch Cancelled";
+                    ProgressValue = 0;
+                    return;
+                }
                 if (!customOk)
                 {
                     StatusMessage = customErr;
@@ -579,7 +611,7 @@ public partial class MainViewModel : ViewModelBase
                 return;
             }
             var proc = RomPreparationService.LaunchGame(
-                RomPath,
+                targetRomPath,
                 line => LogsSaves.AppendLogLine(line),
                 manifestPath,
                 runnerPathOverride: customRunnerPath,

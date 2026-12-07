@@ -261,7 +261,7 @@ def _assemble_arm9_custom_asm_program(arm9_tag: int) -> bytes:
     and_imm(0, 0, 0xFF)
     orr_lsl(7, 7, 0, 16)  # R7[23:16] = ov36_res (expected 0x35 for V1, 0x45 for V2)
 
-    # 4. Repeated overlay load/unload test: zero 0x02320000..0x02320008, reload ov01, re-call & check == 0x13
+    # 4. Repeated overlay load/unload test: zero & reload both ov01 and ov36, verifying identical return values
     ldr_lit(1, "ov01_ram", 0x02320000)
     mov_imm(2, 0)
     str_imm(2, 1, 0)
@@ -270,6 +270,20 @@ def _assemble_arm9_custom_asm_program(arm9_tag: int) -> bytes:
     ldr_lit(1, "ov01_ram", 0x02320000)
     emit_blx_reg(1)
     emit(0xE3500013)  # cmp r0, #0x13
+    mov_imm(7, 0, cond=COND_NE)
+
+    ldr_lit(1, "ov36_ram", 0x023A0000)
+    mov_imm(2, 0)
+    str_imm(2, 1, 0)
+    ldr_lit(0, "fid36_off", 36 * 8)
+    dp_reg(COND_AL, 0x4, 0, 8, 0, 0)
+    branch("load_fat_file", link=True)
+    ldr_lit(1, "ov36_ram", 0x023A0000)
+    emit_blx_reg(1)
+    and_imm(0, 0, 0xFF)
+    emit(0xE1A02827)  # mov r2, r7, lsr #16
+    and_imm(2, 2, 0xFF)
+    cmp_reg(0, 2)
     mov_imm(7, 0, cond=COND_NE)
 
     # 5. Read NitroFS FID 37 (data/target.bin) first word byte 0 -> R7[31:24]

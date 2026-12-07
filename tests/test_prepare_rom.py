@@ -407,7 +407,7 @@ class TestPrepareRom(unittest.TestCase):
         #  +0x00: ARM BLX -> Thumb 0x023A0010
         #  +0x04: BX lr
         #  +0x10: Thumb sinit/helper -> Thumb BL -> 0x023A0020; BX lr
-        #  +0x20: Thumb helper -> Thumb BLX -> ARM 0x023A0030; BX lr
+        #  +0x20: Thumb helper -> Thumb BLX -> ARM 0x023A0030; Thumb BLX -> ARM9 0x02000824; BX lr
         #  +0x30: ARM target -> BX lr
         #  +0x3C: sinit table pointing to 0x023A0011 (Thumb)
         ov36 = bytearray(0x40)
@@ -415,7 +415,8 @@ class TestPrepareRom(unittest.TestCase):
         tbl_hw0, tbl_hw1 = _thumb_bl(ram_addr + 0x10, ram_addr + 0x20)
         struct.pack_into("<HHH", ov36, 0x10, tbl_hw0, tbl_hw1, 0x4770)
         tblx_hw0, tblx_hw1 = _thumb_blx_arm(ram_addr + 0x20, ram_addr + 0x30)
-        struct.pack_into("<HHH", ov36, 0x20, tblx_hw0, tblx_hw1, 0x4770)
+        tblx_a9_hw0, tblx_a9_hw1 = _thumb_blx_arm(ram_addr + 0x24, 0x02000824)
+        struct.pack_into("<HHHHH", ov36, 0x20, tblx_hw0, tblx_hw1, tblx_a9_hw0, tblx_a9_hw1, 0x4770)
         struct.pack_into("<I", ov36, 0x30, 0xE12FFF1E)
         struct.pack_into("<I", ov36, 0x3C, (ram_addr + 0x10) | 1)
         rom[f_start : f_start + 0x40] = ov36
@@ -436,6 +437,9 @@ class TestPrepareRom(unittest.TestCase):
             self.assertIn("addr = 0x023A0010\nmode = \"thumb\"", ov36_toml)
             self.assertIn("addr = 0x023A0020\nmode = \"thumb\"", ov36_toml)
             self.assertIn("addr = 0x023A0030\nmode = \"arm\"", ov36_toml)
+            arm9_bank = next(b for b in banks if b.bank_name == "sky_arm9_main_na")
+            arm9_toml = arm9_bank.toml_path.read_text(encoding="utf-8")
+            self.assertIn("addr = 0x02000824\nmode = \"arm\"", arm9_toml)
 
     def test_rejects_malformed_custom_layouts_fail_closed(self) -> None:
         base_rom, _ = build_synthetic_nds_rom(num_overlays=4, include_ov35_blz=False, include_ov36=False)

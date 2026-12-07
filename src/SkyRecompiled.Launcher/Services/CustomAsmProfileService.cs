@@ -264,14 +264,62 @@ public static class CustomAsmProfileService
     public static CustomAsmProfile? FindProfileByRomSha1(
         string romSha1,
         string? profilesDir = null,
-        string? baseDirOverride = null)
+        string? baseDirOverride = null,
+        string? preferredRegion = null)
     {
         if (!IsValidHex(romSha1?.ToLowerInvariant(), 40))
             return null;
 
+        var normalizedRegion = NormalizeRegion(preferredRegion);
         var normalizedSha = romSha1!.ToLowerInvariant();
         return ListProfiles(profilesDir, baseDirOverride)
-            .FirstOrDefault(p => string.Equals(p.RomSha1, normalizedSha, StringComparison.Ordinal));
+            .FirstOrDefault(p =>
+                string.Equals(p.RomSha1, normalizedSha, StringComparison.Ordinal) &&
+                (normalizedRegion == null || string.Equals(p.Region, normalizedRegion, StringComparison.Ordinal)));
+    }
+
+    public static bool IsTrustedRunnerPath(string runnerPath, string? baseDirOverride = null)
+    {
+        if (string.IsNullOrWhiteSpace(runnerPath) || !Path.IsPathRooted(runnerPath))
+            return false;
+
+        string fullRunner;
+        try
+        {
+            fullRunner = Path.GetFullPath(runnerPath);
+        }
+        catch
+        {
+            return false;
+        }
+
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        static bool IsUnderDirectory(string candidatePath, string dirPath, StringComparison cmp)
+        {
+            var normalizedDir = Path.GetFullPath(dirPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                                + Path.DirectorySeparatorChar;
+            return candidatePath.StartsWith(normalizedDir, cmp);
+        }
+
+        var appDir = string.IsNullOrWhiteSpace(baseDirOverride) ? AppContext.BaseDirectory : baseDirOverride;
+        if (IsUnderDirectory(fullRunner, appDir, comparison))
+            return true;
+
+        var current = new DirectoryInfo(Path.GetFullPath(appDir));
+        for (int depth = 0; depth < 9 && current != null; depth++)
+        {
+            var buildDir = Path.Combine(current.FullName, "build");
+            if (Directory.Exists(buildDir) && IsUnderDirectory(fullRunner, buildDir, comparison))
+            {
+                var rel = Path.GetRelativePath(buildDir, fullRunner);
+                var firstSegment = rel.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, 2)[0];
+                if (firstSegment.Equals("runner", comparison) || firstSegment.StartsWith("runner-", comparison))
+                    return true;
+            }
+            current = current.Parent;
+        }
+
+        return false;
     }
 
     public static CustomAsmProfile RegisterProfile(string sourceProfileJsonPath, string? profilesDir = null)
@@ -385,6 +433,19 @@ public static class CustomAsmProfileService
             return new CustomAsmBuildResult(false, null, "Python 3 executable was not found on PATH.");
 
         var repoRoot = Path.GetDirectoryName(Path.GetDirectoryName(buildScript)!)!;
+        string? windowsSdl3Sdk = null;
+        if (OperatingSystem.IsWindows())
+        {
+            windowsSdl3Sdk = LocateWindowsSdl3Sdk(repoRoot);
+            if (windowsSdl3Sdk == null)
+            {
+                return new CustomAsmBuildResult(
+                    false,
+                    null,
+                    "Windows Custom ASM builds require the SDL3 MinGW SDK. Set SKY_SDL3_SDK or build via CLI with --sdl3-sdk <path>.");
+            }
+        }
+
         var psi = new ProcessStartInfo
         {
             FileName = pythonExe,
@@ -401,6 +462,11 @@ public static class CustomAsmProfileService
         psi.ArgumentList.Add(normalizedRegion);
         psi.ArgumentList.Add("--profiles-dir");
         psi.ArgumentList.Add(targetProfilesDir);
+        if (windowsSdl3Sdk != null)
+        {
+            psi.ArgumentList.Add("--sdl3-sdk");
+            psi.ArgumentList.Add(windowsSdl3Sdk);
+        }
         if (!string.IsNullOrWhiteSpace(profileName))
         {
             psi.ArgumentList.Add("--custom-profile-name");
@@ -438,7 +504,7 @@ public static class CustomAsmProfileService
                 $"Custom ASM build failed with exit code {proc.ExitCode}. Inspect Saves & Logs for compiler/validator output.");
         }
 
-        var loaded = FindProfileByRomSha1(romInfo.Sha1, targetProfilesDir, baseDirOverride);
+        var loaded = FindProfileByRomSha1(romInfo.Sha1, targetProfilesDir, baseDirOverride, preferredRegion: normalizedRegion);
         if (loaded == null || !loaded.IsRunnerAvailable)
         {
             return new CustomAsmBuildResult(
@@ -448,6 +514,42 @@ public static class CustomAsmProfileService
         }
 
         return new CustomAsmBuildResult(true, loaded, $"Built custom ASM profile '{loaded.Name}'.");
+    }
+
+    private static string? LocateWindowsSdl3Sdk(string repoRoot)
+    {
+        static bool IsValidSdk(string? dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+                return false;
+            return File.Exists(Path.Combine(dir, "cmake", "SDL3Config.cmake")) &&
+                   File.Exists(Path.Combine(dir, "x86_64-w64-mingw32", "bin", "SDL3.dll"));
+        }
+
+        var envSdk = Environment.GetEnvironmentVariable("SKY_SDL3_SDK");
+        if (IsValidSdk(envSdk))
+            return Path.GetFullPath(envSdk!);
+
+        var envSdl3Dir = Environment.GetEnvironmentVariable("SDL3_DIR");
+        if (!string.IsNullOrWhiteSpace(envSdl3Dir))
+        {
+            var parent = Path.GetDirectoryName(envSdl3Dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (IsValidSdk(parent))
+                return Path.GetFullPath(parent!);
+        }
+
+        foreach (var parentName in new[] { "build", "third_party" })
+        {
+            var parentDir = Path.Combine(repoRoot, parentName);
+            if (!Directory.Exists(parentDir))
+                continue;
+            foreach (var sub in Directory.EnumerateDirectories(parentDir, "SDL3*"))
+            {
+                if (IsValidSdk(sub))
+                    return Path.GetFullPath(sub);
+            }
+        }
+        return null;
     }
 
     public static string FormatProfileSummary(CustomAsmProfile profile)

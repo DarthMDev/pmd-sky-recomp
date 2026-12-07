@@ -520,37 +520,51 @@ internal static class Program
 
         var execSha = new string('a', 64);
         var buildFp = new string('b', 64);
-        string MakeProfileJson(string id, string hooksMode, string runnerPath, bool hasOv36 = true) =>
-            $$"""
+        string MakeProfileJson(string id, string hooksMode, string runnerPath, string region = "NA", bool hasOv36 = true) =>
+            System.Text.Json.JsonSerializer.Serialize(new
             {
-              "schema_version": 1,
-              "translator_version": "sky-asm-translator-v1",
-              "profile_id": "{{id}}",
-              "name": "Test Custom ASM Hack",
-              "rom_path": "{{fakeRom.Replace("\\", "\\\\")}}",
-              "rom_sha1": "{{romSha1}}",
-              "executable_sha256": "{{execSha}}",
-              "build_fingerprint": "{{buildFp}}",
-              "region": "NA",
-              "is_custom_rom": true,
-              "hooks_mode": "{{hooksMode}}",
-              "has_overlay36": {{(hasOv36 ? "true" : "false")}},
-              "bank_count": 35,
-              "runner_path": "{{runnerPath.Replace("\\", "\\\\")}}",
-              "built_utc": "2026-12-07T00:00:00Z"
-            }
-            """;
+                schema_version = 1,
+                translator_version = "sky-asm-translator-v1",
+                profile_id = id,
+                name = $"Test Custom ASM Hack ({region})",
+                rom_path = fakeRom,
+                rom_sha1 = romSha1,
+                executable_sha256 = execSha,
+                build_fingerprint = buildFp,
+                region,
+                is_custom_rom = true,
+                hooks_mode = hooksMode,
+                has_overlay36 = hasOv36,
+                bank_count = 35,
+                runner_path = runnerPath,
+                built_utc = "2026-12-07T00:00:00Z",
+            });
 
-        // 1. Valid registration & discovery by ROM SHA-1
+        // 1. Valid registration & discovery by ROM SHA-1 + region filtering
         var validJson = Path.Combine(sourceDir, "profile.json");
-        await File.WriteAllTextAsync(validJson, MakeProfileJson(pid, "disabled", fakeRunner));
+        await File.WriteAllTextAsync(validJson, MakeProfileJson(pid, "disabled", fakeRunner, "NA"));
+        var euPid = $"custom_eu_{romSha1[..12]}";
+        var euJson = Path.Combine(sourceDir, "profile_eu.json");
+        await File.WriteAllTextAsync(euJson, MakeProfileJson(euPid, "disabled", fakeRunner, "EU"));
         var registered = CustomAsmProfileService.RegisterProfile(validJson, profilesDir);
+        CustomAsmProfileService.RegisterProfile(euJson, profilesDir);
         AssertEqual(registered.ProfileId, pid, "Registered profile ID");
         Assert(registered.IsRunnerAvailable, "Registered custom runner exists");
         Assert(registered.HasOverlay36, "Overlay 36 flag preserved");
 
-        var found = CustomAsmProfileService.FindProfileByRomSha1(romSha1, profilesDir, tmp.Path);
-        Assert(found != null && found.ProfileId == pid, "FindProfileByRomSha1 matches custom ROM");
+        var found = CustomAsmProfileService.FindProfileByRomSha1(romSha1, profilesDir, tmp.Path, preferredRegion: "NA");
+        Assert(found != null && found.ProfileId == pid, "FindProfileByRomSha1 matches NA profile");
+        var foundEu = CustomAsmProfileService.FindProfileByRomSha1(romSha1, profilesDir, tmp.Path, preferredRegion: "EU");
+        Assert(foundEu != null && foundEu.ProfileId == euPid, "FindProfileByRomSha1 respects preferredRegion=EU");
+        var appBinDir = Path.Combine(tmp.Path, "app_bin");
+        Directory.CreateDirectory(appBinDir);
+        Assert(!CustomAsmProfileService.IsTrustedRunnerPath(fakeRunner, appBinDir),
+            "Arbitrary temp runner_path is not treated as a trusted build/app runner");
+        var trustedRunner = Path.Combine(tmp.Path, "build", "runner-custom_us", "nds_runner");
+        Directory.CreateDirectory(Path.GetDirectoryName(trustedRunner)!);
+        await File.WriteAllBytesAsync(trustedRunner, new byte[] { 1 });
+        Assert(CustomAsmProfileService.IsTrustedRunnerPath(trustedRunner, appBinDir),
+            "Isolated build/runner-* path is trusted");
 
         // 2. Launch validation passes for unmodified custom ROM, fails closed when ROM changes on disk
         var (ok1, err1) = await CustomAsmProfileService.ValidateCustomLaunchAsync(fakeRom, registered);
