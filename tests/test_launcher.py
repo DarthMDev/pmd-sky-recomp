@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import subprocess
 import sys
@@ -82,6 +83,63 @@ class TestLauncher(unittest.TestCase):
             # Clearing again when rom_path is absent is a clean no-op
             launcher.clear_saved_rom_path(settings_file)
             self.assertEqual(launcher.load_settings(settings_file), {"custom_flag": "enabled"})
+
+    def test_resolve_active_mods_manifest_and_runner_command(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            user_dir = Path(td)
+            manifest = user_dir / "active_mods.json"
+
+            # Missing manifest -> None
+            self.assertIsNone(launcher.resolve_active_mods_manifest(user_dir))
+
+            # Empty enabled_mods -> None
+            manifest.write_text(json.dumps({"version": 1, "enabled_mods": []}), encoding="utf-8")
+            self.assertIsNone(launcher.resolve_active_mods_manifest(user_dir))
+
+            # Non-empty enabled_mods -> resolved
+            manifest.write_text(
+                json.dumps({"version": 1, "enabled_mods": [{"id": "hd_font", "priority": 10, "folder": "/tmp/hd_font"}]}),
+                encoding="utf-8",
+            )
+            self.assertEqual(launcher.resolve_active_mods_manifest(user_dir), manifest)
+
+            # --no-mods suppresses auto-discovery and explicit override
+            self.assertIsNone(
+                launcher.resolve_active_mods_manifest(user_dir, cli_manifest="/tmp/custom.json", no_mods=True)
+            )
+
+            # Explicit override wins when --no-mods is false
+            self.assertEqual(
+                launcher.resolve_active_mods_manifest(user_dir, cli_manifest="/tmp/custom.json"),
+                Path("/tmp/custom.json"),
+            )
+
+            # Invalid JSON -> ignored cleanly (None)
+            manifest.write_text("{bad json", encoding="utf-8")
+            self.assertIsNone(launcher.resolve_active_mods_manifest(user_dir))
+
+            base_cmd = launcher.build_runner_command(
+                Path("/bin/nds_runner"),
+                Path("/cfg/game.toml"),
+                user_dir / "console",
+                "/roms/sky.nds",
+                user_dir / "saves" / "pmdsky.sav",
+                user_dir / "savestates",
+                user_dir / "sky_settings.toml",
+            )
+            self.assertNotIn("--mods-manifest", base_cmd)
+
+            modded_cmd = launcher.build_runner_command(
+                Path("/bin/nds_runner"),
+                Path("/cfg/game.toml"),
+                user_dir / "console",
+                "/roms/sky.nds",
+                user_dir / "saves" / "pmdsky.sav",
+                user_dir / "savestates",
+                user_dir / "sky_settings.toml",
+                mods_manifest=manifest,
+            )
+            self.assertEqual(modded_cmd[-2:], ["--mods-manifest", str(manifest)])
 
     def test_csharp_launcher_suite(self) -> None:
         dotnet = shutil.which("dotnet") or (

@@ -79,7 +79,8 @@ public sealed record ModConflict(
 /// <summary>Validation problem discovered while scanning a mod folder or metadata file.</summary>
 public sealed record ModValidationIssue(
     string FolderName,
-    string Message);
+    string Message,
+    bool IsRootError = false);
 
 /// <summary>Persisted per-mod enable and priority overrides stored in <c>mods_state.json</c>.</summary>
 public sealed record ModStateOverride(bool Enabled, int Priority);

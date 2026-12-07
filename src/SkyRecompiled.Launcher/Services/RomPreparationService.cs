@@ -384,7 +384,40 @@ public class RomPreparationService
         }
     }
 
-    public static Process LaunchGame(string romPath, Action<string>? onLogLine = null)
+    public static IReadOnlyList<string> BuildLaunchArguments(
+        string consoleDir,
+        string configPath,
+        string romPath,
+        string savePath,
+        string savestateDir,
+        string skySettingsPath,
+        string? modsManifestPath = null)
+    {
+        var args = new List<string>
+        {
+            consoleDir,
+            "--interactive",
+            "--config",
+            configPath,
+            "--rom",
+            romPath,
+            "--save-path",
+            savePath,
+            "--savestate-dir",
+            savestateDir,
+            "--runtime-settings-path",
+            skySettingsPath,
+            "--rtc-host",
+        };
+        if (!string.IsNullOrWhiteSpace(modsManifestPath))
+        {
+            args.Add("--mods-manifest");
+            args.Add(modsManifestPath);
+        }
+        return args;
+    }
+
+    public static Process LaunchGame(string romPath, Action<string>? onLogLine = null, string? modsManifestPath = null)
     {
         var (runnerBin, configPath) = LocateEngineBinaries();
         var savePath = GetSavesPath();
@@ -406,19 +439,11 @@ public class RomPreparationService
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        psi.ArgumentList.Add(consoleDir);
-        psi.ArgumentList.Add("--interactive");
-        psi.ArgumentList.Add("--config");
-        psi.ArgumentList.Add(configPath);
-        psi.ArgumentList.Add("--rom");
-        psi.ArgumentList.Add(romPath);
-        psi.ArgumentList.Add("--save-path");
-        psi.ArgumentList.Add(savePath);
-        psi.ArgumentList.Add("--savestate-dir");
-        psi.ArgumentList.Add(savestateDir);
-        psi.ArgumentList.Add("--runtime-settings-path");
-        psi.ArgumentList.Add(skySettingsPath);
-        psi.ArgumentList.Add("--rtc-host");
+        foreach (var arg in BuildLaunchArguments(
+            consoleDir, configPath, romPath, savePath, savestateDir, skySettingsPath, modsManifestPath))
+        {
+            psi.ArgumentList.Add(arg);
+        }
 
         var cmdBanner = $"$ {psi.FileName} {string.Join(" ", psi.ArgumentList)}";
         try

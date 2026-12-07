@@ -100,13 +100,15 @@ apply_patches() (
         ndsrecomp-sky-ultrawide.patch
     )
     local patch patch_files files file stage i all_applied=true
+    local -a failed_files=()
     # Keep the iOS patches if an existing checkout is also used for desktop.
     if [[ "${1:-}" == "--ios" ]] ||
         git -C "${ndsrecomp}" apply --reverse --check --include=runner/src/main.cpp             "${patch_root}/ndsrecomp-ios.patch" 2>/dev/null; then
         patches+=(ndsrecomp-ios.patch ndsrecomp-ios-touch.patch)
     fi
     patches+=(ndsrecomp-sky-metal.patch ndsrecomp-sky-camera-interpolation.patch
-              ndsrecomp-sky-entity-interpolation.patch ndsrecomp-sky-ground-interpolation.patch)
+              ndsrecomp-sky-entity-interpolation.patch ndsrecomp-sky-ground-interpolation.patch
+              ndsrecomp-sky-nitrofs-mods.patch)
 
     stage="$(mktemp -d)"
     trap 'rm -rf -- "${stage}"' EXIT
@@ -132,10 +134,20 @@ apply_patches() (
                 git -C "${stage}" apply --reverse --include="${file}" "${patch}"
             else
                 all_applied=false
+                failed_files+=("${file}")
             fi
         done <<< "${patch_files}"
     done
     if [[ "${all_applied}" == true ]]; then return; fi
+
+    # Reconstruct only files whose reverse-check failed from pinned upstream HEAD
+    # so unrelated local edits in other files are preserved during patch upgrades.
+    for file in "${failed_files[@]}"; do
+        mkdir -p "${stage}/$(dirname "${file}")"
+        git -C "${ndsrecomp}" show "HEAD:${file}" > "${stage}/${file}"
+    done
+    rm -f "${stage}/.git/index"
+    git -C "${stage}" add --all
 
     # Validate the complete stack before publishing any changes to the cache.
     for patch in "${patches[@]}"; do

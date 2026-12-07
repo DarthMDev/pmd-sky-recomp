@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
@@ -321,7 +322,21 @@ public partial class MainViewModel : ViewModelBase
 
         try
         {
-            var proc = RomPreparationService.LaunchGame(RomPath, line => LogsSaves.AppendLogLine(line));
+            var exported = Mods.TryRefreshMods(out var scanFailed, out var modExportError);
+            var manifestPath = Mods.EnabledCount > 0
+                ? RomPreparationService.GetActiveModsManifestPath()
+                : null;
+            if (scanFailed || (!exported && manifestPath != null))
+            {
+                StatusMessage = $"Failed to prepare active_mods.json: {modExportError}";
+                ProgressText = "Launch Error";
+                ProgressValue = 0;
+                return Task.CompletedTask;
+            }
+            var proc = RomPreparationService.LaunchGame(
+                RomPath,
+                line => LogsSaves.AppendLogLine(line),
+                manifestPath);
             _activeProcess = proc;
             IsGameRunning = true;
             int exitedHandled = 0;

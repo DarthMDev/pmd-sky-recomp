@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import platform
 import shutil
@@ -450,10 +451,66 @@ def clear_saved_rom_path(settings_file: Path) -> None:
         save_settings(settings_file, settings, merge=False)
 
 
+def resolve_active_mods_manifest(
+    user_dir: Path,
+    cli_manifest: Optional[str] = None,
+    no_mods: bool = False,
+) -> Optional[Path]:
+    """Resolve active_mods.json manifest path for nds_runner --mods-manifest."""
+    if no_mods:
+        return None
+    if cli_manifest:
+        return Path(cli_manifest)
+    candidate = user_dir / "active_mods.json"
+    if not candidate.is_file():
+        return None
+    try:
+        doc = json.loads(candidate.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
+        return None
+    if (
+        isinstance(doc, dict)
+        and type(doc.get("version")) is int
+        and doc["version"] == 1
+        and isinstance(doc.get("enabled_mods"), list)
+        and len(doc["enabled_mods"]) > 0
+    ):
+        return candidate
+    return None
+
+
+def build_runner_command(
+    runner_bin: Path,
+    config_file: Path,
+    console_dir: Path,
+    rom_path: str,
+    save_path: Path,
+    savestate_dir: Path,
+    sky_settings_file: Path,
+    mods_manifest: Optional[Path] = None,
+) -> list[str]:
+    cmd = [
+        str(runner_bin),
+        str(console_dir),
+        "--interactive",
+        "--config", str(config_file),
+        "--rom", str(rom_path),
+        "--save-path", str(save_path),
+        "--savestate-dir", str(savestate_dir),
+        "--runtime-settings-path", str(sky_settings_file),
+        "--rtc-host",
+    ]
+    if mods_manifest is not None:
+        cmd.extend(["--mods-manifest", str(mods_manifest)])
+    return cmd
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="SkyRecompiled Launcher")
     parser.add_argument("--rom", type=str, default=None, help="Explicit ROM path override")
     parser.add_argument("--reset-rom", action="store_true", help="Prompt to select a new ROM")
+    parser.add_argument("--mods-manifest", type=str, default=None, help="Explicit active_mods.json manifest path")
+    parser.add_argument("--no-mods", action="store_true", help="Disable NitroFS mod layer mounting for this launch")
     parser.add_argument("--check-runner", action="store_true", help="Verify that nds_runner locates and starts with --help")
     args = parser.parse_args()
 
@@ -517,18 +574,22 @@ def main() -> None:
     savestate_dir = user_dir / "savestates"
     savestate_dir.mkdir(parents=True, exist_ok=True)
     sky_settings_file = user_dir / "sky_settings.toml"
+    mods_manifest = resolve_active_mods_manifest(
+        user_dir,
+        cli_manifest=args.mods_manifest,
+        no_mods=args.no_mods,
+    )
 
-    cmd = [
-        str(runner_bin),
-        str(console_dir),
-        "--interactive",
-        "--config", str(config_file),
-        "--rom", str(rom_path),
-        "--save-path", str(save_path),
-        "--savestate-dir", str(savestate_dir),
-        "--runtime-settings-path", str(sky_settings_file),
-        "--rtc-host",
-    ]
+    cmd = build_runner_command(
+        runner_bin,
+        config_file,
+        console_dir,
+        rom_path,
+        save_path,
+        savestate_dir,
+        sky_settings_file,
+        mods_manifest=mods_manifest,
+    )
 
     log_path = user_dir / "nds_runner.log"
     try:

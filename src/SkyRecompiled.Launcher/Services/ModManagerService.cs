@@ -68,7 +68,7 @@ public static partial class ModManagerService
         }
         catch (Exception ex)
         {
-            issues.Add(new ModValidationIssue("(mods)", $"Failed to enumerate mods folder: {ex.Message}"));
+            issues.Add(new ModValidationIssue("(mods)", $"Failed to enumerate mods folder: {ex.Message}", IsRootError: true));
             return new ModScanResult(Array.Empty<ModEntry>(), Array.Empty<ModConflict>(), issues);
         }
 
@@ -240,18 +240,34 @@ public static partial class ModManagerService
             return new ParsedModMetadata(id, name, author, version, priority, description, enabled);
 
         var text = File.ReadAllText(tomlPath, Encoding.UTF8);
+        bool inSection = false;
         foreach (var rawLine in text.Split('\n'))
         {
             var stripped = StripTomlComment(rawLine).Trim();
-            if (string.IsNullOrEmpty(stripped) || stripped.StartsWith('['))
+            if (string.IsNullOrEmpty(stripped))
                 continue;
+            if (stripped.StartsWith('['))
+            {
+                inSection = true;
+                continue;
+            }
 
-            var eq = stripped.IndexOf('=');
+            var eq = FindUnquotedEquals(stripped);
             if (eq < 0)
                 throw new FormatException($"Invalid mod.toml line in {tomlPath}: '{stripped}'");
+            if (inSection)
+                continue;
 
-            var key = stripped[..eq].Trim();
+            var rawKey = stripped[..eq].Trim();
             var rawVal = stripped[(eq + 1)..].Trim();
+            var key = DecodeTomlKey(rawKey, tomlPath);
+
+            if (rawKey.Contains('.'))
+            {
+                var rootSeg = rawKey[..rawKey.IndexOf('.')];
+                if (rootSeg is "id" or "name" or "author" or "version" or "description" or "priority" or "enabled")
+                    throw new FormatException($"Invalid dotted key '{key}' conflicts with scalar field in {tomlPath}");
+            }
 
             switch (key)
             {
@@ -280,6 +296,52 @@ public static partial class ModManagerService
         }
 
         return new ParsedModMetadata(id, name, author, version, priority, description, enabled);
+    }
+
+    private static int FindUnquotedEquals(string line)
+    {
+        bool inDouble = false;
+        bool inSingle = false;
+        for (int i = 0; i < line.Length; i++)
+        {
+            char c = line[i];
+            if (c == '\\' && inDouble && i + 1 < line.Length)
+            {
+                i++;
+                continue;
+            }
+            if (c == '"' && !inSingle)
+                inDouble = !inDouble;
+            else if (c == '\'' && !inDouble)
+                inSingle = !inSingle;
+            else if (c == '=' && !inDouble && !inSingle)
+                return i;
+        }
+        return -1;
+    }
+
+    private static string DecodeTomlKey(string rawKey, string tomlPath)
+    {
+        if (rawKey.Length >= 2 &&
+            ((rawKey[0] == '"' && rawKey[^1] == '"') || (rawKey[0] == '\'' && rawKey[^1] == '\'')))
+            return UnquoteTomlString(rawKey, tomlPath, "key");
+        if (string.IsNullOrEmpty(rawKey) || rawKey[0] == '.' || rawKey[^1] == '.')
+            throw new FormatException($"Invalid mod.toml key '{rawKey}' in {tomlPath}");
+        for (int i = 0; i < rawKey.Length; i++)
+        {
+            char c = rawKey[i];
+            if (c == '.')
+            {
+                if (i + 1 < rawKey.Length && rawKey[i + 1] == '.')
+                    throw new FormatException($"Invalid mod.toml key '{rawKey}' in {tomlPath}");
+                continue;
+            }
+            bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') || c == '_' || c == '-';
+            if (!ok)
+                throw new FormatException($"Invalid mod.toml key '{rawKey}' in {tomlPath}");
+        }
+        return rawKey;
     }
 
     private static string StripTomlComment(string line)
@@ -330,6 +392,24 @@ public static partial class ModManagerService
         var unquoted = rawVal;
         if (rawVal.Length >= 2 && ((rawVal[0] == '"' && rawVal[^1] == '"') || (rawVal[0] == '\'' && rawVal[^1] == '\'')))
             unquoted = rawVal[1..^1].Trim();
+
+        if (unquoted.Contains('_'))
+        {
+            var sb = new StringBuilder(unquoted.Length);
+            for (int i = 0; i < unquoted.Length; i++)
+            {
+                char c = unquoted[i];
+                if (c == '_')
+                {
+                    if (i == 0 || i + 1 >= unquoted.Length ||
+                        !char.IsAsciiDigit(unquoted[i - 1]) || !char.IsAsciiDigit(unquoted[i + 1]))
+                        throw new FormatException($"Invalid mod priority in {tomlPath}: {rawVal}");
+                    continue;
+                }
+                sb.Append(c);
+            }
+            unquoted = sb.ToString();
+        }
 
         if (!int.TryParse(unquoted, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
             throw new FormatException($"Invalid mod priority in {tomlPath}: {rawVal}");

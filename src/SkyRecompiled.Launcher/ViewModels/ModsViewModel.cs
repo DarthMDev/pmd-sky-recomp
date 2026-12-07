@@ -118,16 +118,46 @@ public sealed partial class ModsViewModel : ViewModelBase
     [RelayCommand]
     public void RefreshMods()
     {
+        _ = TryRefreshMods(out _, out _);
+    }
+
+    public bool TryRefreshMods(out bool scanFailed, out string? exportError)
+    {
         ModsDirectoryDisplay = _modsDir;
-        var scan = ModManagerService.ScanMods(_modsDir, _statePath);
-        ApplyScanResult(scan);
+        ModScanResult scan;
+        try
+        {
+            scan = ModManagerService.ScanMods(_modsDir, _statePath);
+            ApplyScanResult(scan);
+        }
+        catch (Exception ex)
+        {
+            scanFailed = true;
+            exportError = ex.Message;
+            StatusMessage = $"Failed to scan mods: {ex.Message}";
+            return false;
+        }
+
+        var rootIssue = scan.Issues.FirstOrDefault(i => i.IsRootError);
+        if (rootIssue != null)
+        {
+            scanFailed = true;
+            exportError = rootIssue.Message;
+            return false;
+        }
+
+        scanFailed = false;
         try
         {
             ModManagerService.ExportActiveModsManifest(scan, _manifestPath);
+            exportError = null;
+            return true;
         }
-        catch
+        catch (Exception ex)
         {
-            // Manifest export is best-effort during discovery
+            exportError = ex.Message;
+            StatusMessage = $"Failed to export active_mods.json: {ex.Message}";
+            return false;
         }
     }
 

@@ -178,6 +178,22 @@ internal static class Program
             Assert(RomPreparationService.TryLoadPreferences(out var recovered, out _, lockedSettings), "Overwrite without merge recovers unreadable settings.toml");
             AssertEqual(recovered.RescueEndpoint, LauncherPreferences.DefaultRescueEndpoint, "Recovered default endpoint");
         }
+
+        // Launch argument generation with and without --mods-manifest
+        var argsNoMods = RomPreparationService.BuildLaunchArguments(
+            "/tmp/console", "/tmp/game.toml", "/tmp/sky.nds", "/tmp/pmdsky.sav", "/tmp/savestates", "/tmp/sky_settings.toml");
+        Assert(!argsNoMods.Contains("--mods-manifest"), "No --mods-manifest when null");
+
+        var argsBlankMods = RomPreparationService.BuildLaunchArguments(
+            "/tmp/console", "/tmp/game.toml", "/tmp/sky.nds", "/tmp/pmdsky.sav", "/tmp/savestates", "/tmp/sky_settings.toml", "   ");
+        Assert(!argsBlankMods.Contains("--mods-manifest"), "No --mods-manifest when whitespace");
+
+        var argsWithMods = RomPreparationService.BuildLaunchArguments(
+            "/tmp/console", "/tmp/game.toml", "/tmp/sky.nds", "/tmp/pmdsky.sav", "/tmp/savestates", "/tmp/sky_settings.toml", "/tmp/active_mods.json");
+        Assert(argsWithMods.Count >= 2 &&
+               argsWithMods[^2] == "--mods-manifest" &&
+               argsWithMods[^1] == "/tmp/active_mods.json",
+               "Appends --mods-manifest <path> when active mods exist");
     }
 
     private static void TestLocateEngineBinaries()
@@ -409,11 +425,36 @@ internal static class Program
         // ImportModFolder success
         var importSrc = Path.Combine(tmp.Path, "import_pack");
         Directory.CreateDirectory(Path.Combine(importSrc, "romfs", "sound"));
-        File.WriteAllText(Path.Combine(importSrc, "mod.toml"), "id = \"sound_mod\"\nname = \"Sound Pack\"\npriority = 75\n");
+        File.WriteAllText(Path.Combine(importSrc, "mod.toml"), "id = \"sound_mod\"\nname = \"Sound Pack\"\npriority = 1_000\nextra.setting = \"x\"\n\"custom=setting\" = \"y\"\n");
         File.WriteAllBytes(Path.Combine(importSrc, "romfs", "sound", "bgm.smd"), new byte[] { 7, 8 });
         var imported = ModManagerService.ImportModFolder(importSrc, modsDir, statePath);
         AssertEqual(imported.Id, "sound_mod", "Imported mod ID");
+        AssertEqual(imported.Priority, 1000, "Underscore separator priority");
         AssertEqual(imported.FileCount, 1, "Imported file count");
+
+        // Dotted key validation + quoted enabled key + table scope + folder named "(mods)" is not IsRootError
+        var quotedMod = Path.Combine(tmp.Path, "quoted.toml");
+        File.WriteAllText(quotedMod, "id = \"q\"\n\"enabled\" = false\n");
+        Assert(!ModManagerService.ParseModToml(quotedMod, "q").Enabled, "Quoted enabled key decoded");
+
+        var scopedMod = Path.Combine(tmp.Path, "scoped.toml");
+        File.WriteAllText(scopedMod, "id = \"scoped\"\nenabled = true\n[metadata]\nenabled = false\nid = \"wrong\"\n");
+        var scopedMeta = ModManagerService.ParseModToml(scopedMod, "fallback");
+        Assert(scopedMeta.Enabled && scopedMeta.Id == "scoped", "Keys inside [metadata] table do not override root metadata");
+
+        foreach (var badDotted in new[] { ".a = 1\n", "a. = 1\n", "a..b = 1\n", "enabled.extra = false\n" })
+        {
+            var badToml = Path.Combine(tmp.Path, "bad_dotted.toml");
+            File.WriteAllText(badToml, badDotted);
+            AssertThrows<FormatException>(() => ModManagerService.ParseModToml(badToml, "x"), $"Rejects {badDotted.Trim()}");
+        }
+
+        var literalModsFolder = Path.Combine(modsDir, "(mods)");
+        Directory.CreateDirectory(Path.Combine(literalModsFolder, "romfs"));
+        File.WriteAllText(Path.Combine(literalModsFolder, "mod.toml"), "id = \"ok\"\npriority = \"bad\"\n");
+        var withLiteralFolder = ModManagerService.ScanMods(modsDir, statePath);
+        Assert(withLiteralFolder.Issues.Any(i => i.FolderName == "(mods)" && !i.IsRootError),
+            "Invalid mod folder named '(mods)' is not flagged as IsRootError");
     }
 
     private static void TestSaveManagementService()
