@@ -466,7 +466,7 @@ def resolve_active_mods_manifest(
         return None
     try:
         doc = json.loads(candidate.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
         return None
     if (
         isinstance(doc, dict)

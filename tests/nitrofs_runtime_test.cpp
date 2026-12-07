@@ -41,18 +41,30 @@ uint32_t read32(const uint8_t* p) {
 
 struct TempDir {
     fs::path path;
+    bool created = false;
     explicit TempDir(const char* label) {
         std::error_code ec;
         static int seq = 0;
-        ++seq;
-        path = fs::temp_directory_path(ec) /
-               ("sky-nitrofs-test-" + std::string(label) + "-" + std::to_string(seq));
-        fs::remove_all(path, ec);
-        fs::create_directories(path);
+        const fs::path base = fs::temp_directory_path(ec);
+        assert(!ec);
+        for (int attempt = 0; attempt < 1024; ++attempt) {
+            ++seq;
+            fs::path candidate = base /
+                ("sky-nitrofs-test-" + std::string(label) + "-" +
+                 std::to_string(seq) + "-" + std::to_string(std::rand()));
+            if (fs::create_directory(candidate, ec) && !ec) {
+                path = std::move(candidate);
+                created = true;
+                return;
+            }
+        }
+        assert(created && "Failed to create unique temporary directory");
     }
     ~TempDir() {
-        std::error_code ec;
-        fs::remove_all(path, ec);
+        if (created) {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
     }
 };
 
@@ -386,9 +398,10 @@ void test_fail_closed_and_strong_error_safety() {
         assert(rom == base_rom);
     }
 
-    // 3. Invalid manifest JSON / wrong version / non-object
+    // 3. Invalid manifest JSON / duplicate keys / wrong version / non-object
     for (const char* bad_json : {
              "{bad json",
+             "{\"version\": 1, \"version\": 1, \"enabled_mods\": []}",
              "{\"version\": 2, \"enabled_mods\": []}",
              "{\"version\": true, \"enabled_mods\": []}",
              "[]",
@@ -397,6 +410,26 @@ void test_fail_closed_and_strong_error_safety() {
         write_text(bad_p, bad_json);
         std::vector<ModLayerSpec> out;
         assert(!load_active_mods_manifest(bad_p, &out, &err));
+    }
+
+    // 3b. Escaped Unicode \u00E9 folder path (matches System.Text.Json output)
+    {
+        const fs::path escaped_mod = tmp.path / "Jos\xC3\xA9 Sky Data" / "mod_u";
+        write_bytes(escaped_mod / "romfs" / "data" / "target.bin", {'U', 'N', 'I', 'C'});
+        const fs::path escaped_manifest = tmp.path / "escaped.json";
+        const std::string raw_utf8 = path_utf8(escaped_mod);
+        const auto pos = raw_utf8.find("Jos\xC3\xA9");
+        assert(pos != std::string::npos);
+        const std::string with_escape =
+            json_escape(raw_utf8.substr(0, pos + 3)) + "\\u00E9" +
+            json_escape(raw_utf8.substr(pos + 5));
+        write_text(escaped_manifest,
+                   "{\"version\": 1, \"enabled_mods\": ["
+                   "{\"id\": \"mod_u\", \"priority\": 10, \"folder\": \"" + with_escape + "\"}"
+                   "]}");
+        std::vector<uint8_t> rom = base_rom;
+        assert(apply_mods_from_manifest(rom, escaped_manifest, &summary, &err));
+        assert(read_fid_bytes(rom, 1u) == (std::vector<uint8_t>{'U', 'N', 'I', 'C'}));
     }
 
     // 4. Symlink rejection (POSIX)

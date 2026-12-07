@@ -14,6 +14,12 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace skyrecomp::nitrofs {
 namespace {
 
@@ -155,10 +161,10 @@ std::string latin1_to_utf8(std::string_view latin1) {
     return out;
 }
 
-bool read_file_bounded(const std::filesystem::path& path,
-                       size_t max_bytes,
-                       std::vector<uint8_t>* out,
-                       std::string* error) {
+bool read_regular_file_nofollow(const std::filesystem::path& path,
+                              size_t max_bytes,
+                              std::vector<uint8_t>* out,
+                              std::string* error) {
     std::error_code ec;
     const auto st = std::filesystem::symlink_status(path, ec);
     if (ec) {
@@ -170,6 +176,47 @@ bool read_file_bounded(const std::filesystem::path& path,
     if (!std::filesystem::is_regular_file(st)) {
         return set_error(error, "Expected regular file at '" + path_to_utf8(path) + "'");
     }
+
+#if !defined(_WIN32)
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) {
+        return set_error(error, "Failed to open '" + path_to_utf8(path) + "': " + std::strerror(errno));
+    }
+    struct stat sb {};
+    if (::fstat(fd, &sb) != 0) {
+        const int err_no = errno;
+        ::close(fd);
+        return set_error(error, "Cannot stat opened file '" + path_to_utf8(path) + "': " + std::strerror(err_no));
+    }
+    if (!S_ISREG(sb.st_mode)) {
+        ::close(fd);
+        return set_error(error, "Expected regular file at '" + path_to_utf8(path) + "'");
+    }
+    if (sb.st_size < 0 || static_cast<uint64_t>(sb.st_size) > max_bytes) {
+        ::close(fd);
+        return set_error(error, "File exceeds size limit (" + std::to_string(max_bytes) +
+                                " bytes): '" + path_to_utf8(path) + "'");
+    }
+    const size_t file_sz = static_cast<size_t>(sb.st_size);
+    out->resize(file_sz);
+    size_t offset = 0;
+    while (offset < file_sz) {
+        const ssize_t n = ::read(fd, out->data() + offset, file_sz - offset);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            const int err_no = errno;
+            ::close(fd);
+            return set_error(error, "Failed to read '" + path_to_utf8(path) + "': " + std::strerror(err_no));
+        }
+        if (n == 0) break;
+        offset += static_cast<size_t>(n);
+    }
+    ::close(fd);
+    if (offset != file_sz) {
+        return set_error(error, "Failed to read complete contents of '" + path_to_utf8(path) + "'");
+    }
+    return true;
+#else
     const auto file_sz = std::filesystem::file_size(path, ec);
     if (ec) {
         return set_error(error, "Cannot query size of '" + path_to_utf8(path) + "': " + ec.message());
@@ -191,6 +238,44 @@ bool read_file_bounded(const std::filesystem::path& path,
         }
     }
     return true;
+#endif
+}
+
+bool read_file_bounded(const std::filesystem::path& path,
+                       size_t max_bytes,
+                       std::vector<uint8_t>* out,
+                       std::string* error) {
+    return read_regular_file_nofollow(path, max_bytes, out, error);
+}
+
+bool read_layer_file_contained(const std::filesystem::path& layer_folder,
+                               const std::filesystem::path& rel_romfs_path,
+                               size_t max_bytes,
+                               std::vector<uint8_t>* out,
+                               std::string* error) {
+    std::error_code ec;
+    const std::filesystem::path romfs_dir = layer_folder / "romfs";
+    const auto romfs_st = std::filesystem::symlink_status(romfs_dir, ec);
+    if (ec || std::filesystem::is_symlink(romfs_st) || !std::filesystem::is_directory(romfs_st)) {
+        return set_error(error, "Mod romfs is missing, invalid, or a symlink: '" +
+                                path_to_utf8(romfs_dir) + "'");
+    }
+
+    std::filesystem::path cur = romfs_dir;
+    for (const auto& part : rel_romfs_path) {
+        if (part.empty() || part == "." || part == "..") {
+            return set_error(error, "Invalid relative path component in mod layer");
+        }
+        cur /= part;
+        const auto st = std::filesystem::symlink_status(cur, ec);
+        if (ec) {
+            return set_error(error, "Cannot stat '" + path_to_utf8(cur) + "': " + ec.message());
+        }
+        if (std::filesystem::is_symlink(st)) {
+            return set_error(error, "Symlinks are not allowed in mod layers: '" + path_to_utf8(cur) + "'");
+        }
+    }
+    return read_regular_file_nofollow(cur, max_bytes, out, error);
 }
 
 // ── Strict RFC-8259 JSON parser (for active_mods.json) ──────────────────────
@@ -411,10 +496,14 @@ private:
                 ++_pos;
                 return true;
             }
+            std::unordered_set<std::string> seen_keys;
             while (true) {
                 skip_ws();
                 std::string key;
                 if (!parse_string(key, error)) return false;
+                if (!seen_keys.insert(key).second) {
+                    return set_error(error, "Duplicate JSON object key: '" + key + "'");
+                }
                 skip_ws();
                 if (_pos >= _s.size() || _s[_pos] != ':') {
                     return set_error(error, "Expected ':' after JSON object key");
@@ -844,7 +933,7 @@ bool parse_base_rom_nitrofs(const std::vector<uint8_t>& rom, ParsedNitroFS& out,
 struct StagedModFile {
     std::string latin1_vpath;
     std::string utf8_vpath;
-    std::filesystem::path host_path;
+    std::filesystem::path rel_romfs_path;
 };
 
 bool collect_layer_files(const std::filesystem::path& layer_folder,
@@ -885,9 +974,10 @@ bool collect_layer_files(const std::filesystem::path& layer_folder,
         stack.pop_back();
 
         std::vector<std::filesystem::path> children;
-        for (const auto& entry : std::filesystem::directory_iterator(cur.dir, ec)) {
-            if (ec) break;
-            children.push_back(entry.path());
+        for (auto it = std::filesystem::directory_iterator(cur.dir, ec);
+             !ec && it != std::filesystem::directory_iterator();
+             it.increment(ec)) {
+            children.push_back(it->path());
         }
         if (ec) {
             return set_error(error, "Failed to enumerate '" + path_to_utf8(cur.dir) +
@@ -915,7 +1005,11 @@ bool collect_layer_files(const std::filesystem::path& layer_folder,
             } else if (std::filesystem::is_regular_file(st)) {
                 std::string latin1;
                 if (!utf8_to_latin1(rel, &latin1, error)) return false;
-                out_files.push_back(StagedModFile{std::move(latin1), rel, child});
+                out_files.push_back(StagedModFile{
+                    std::move(latin1),
+                    rel,
+                    utf8_to_path(rel),
+                });
             } else {
                 return set_error(error, "Unsupported special file in mod layer: '" +
                                         path_to_utf8(child) + "'");
@@ -1103,9 +1197,10 @@ bool discover_mods_in_directory(const std::filesystem::path& mods_dir,
     }
 
     std::vector<std::filesystem::path> entries;
-    for (const auto& entry : std::filesystem::directory_iterator(mods_dir, ec)) {
-        if (ec) break;
-        entries.push_back(entry.path());
+    for (auto it = std::filesystem::directory_iterator(mods_dir, ec);
+         !ec && it != std::filesystem::directory_iterator();
+         it.increment(ec)) {
+        entries.push_back(it->path());
     }
     if (ec) {
         return set_error(error, "Failed to enumerate mods directory: " + ec.message());
@@ -1195,7 +1290,11 @@ bool apply_nitrofs_mod_layers(std::vector<uint8_t>& rom,
     sort_layers_deterministic(ordered);
 
     // Collect overrides per file ID (winner overwrites earlier layers).
-    std::unordered_map<uint32_t, std::filesystem::path> overrides_by_fid;
+    struct WinningOverride {
+        std::filesystem::path layer_folder;
+        std::filesystem::path rel_romfs_path;
+    };
+    std::unordered_map<uint32_t, WinningOverride> overrides_by_fid;
     std::map<std::string, std::vector<std::string>> touch_history;
     std::vector<std::pair<std::string, size_t>> per_layer_counts;
     size_t total_writes = 0;
@@ -1210,7 +1309,7 @@ bool apply_nitrofs_mod_layers(std::vector<uint8_t>& rom,
                 return set_error(error, "Mod '" + layer.id + "' cannot add new NitroFS path '" +
                                         f.utf8_vpath + "' in strict replacement mode");
             }
-            overrides_by_fid[it->second] = f.host_path;
+            overrides_by_fid[it->second] = WinningOverride{layer.folder, f.rel_romfs_path};
             touch_history[f.utf8_vpath].push_back(layer.id);
             ++total_writes;
         }
@@ -1239,17 +1338,6 @@ bool apply_nitrofs_mod_layers(std::vector<uint8_t>& rom,
     if (ordered.empty() || overrides_by_fid.empty()) {
         if (summary) *summary = std::move(result);
         return true;
-    }
-
-    // Read all winning override payloads cleanly before rebuilding ROM buffer.
-    std::unordered_map<uint32_t, std::vector<uint8_t>> override_bytes;
-    override_bytes.reserve(overrides_by_fid.size());
-    for (const auto& [fid, host_path] : overrides_by_fid) {
-        std::vector<uint8_t> data;
-        if (!read_file_bounded(host_path, kMaxRomSizeBytes, &data, error)) {
-            return false;
-        }
-        override_bytes.emplace(fid, std::move(data));
     }
 
     std::unordered_set<uint32_t> named_fids;
@@ -1296,6 +1384,42 @@ bool apply_nitrofs_mod_layers(std::vector<uint8_t>& rom,
         max_section_end = std::max(max_section_end, end_pos);
     }
     const size_t preserve_end = static_cast<size_t>(std::min<uint64_t>(rom.size(), max_section_end));
+
+    // Pre-budget preserved + untouched/unmapped payload sizes before reading winning overrides.
+    auto align4 = [](uint64_t sz) -> uint64_t { return (sz + 3u) & ~uint64_t{3u}; };
+    uint64_t fixed_budget = align4(preserve_end);
+    for (uint32_t fid = 0; fid < fs.num_fat_entries; ++fid) {
+        const uint32_t s = fs.fat_ranges[fid].first;
+        const uint32_t e = fs.fat_ranges[fid].second;
+        if (!named_fids.contains(fid)) {
+            if (e > preserve_end) {
+                fixed_budget = align4(fixed_budget) + uint64_t{e - s};
+            }
+        } else if (!overrides_by_fid.contains(fid)) {
+            fixed_budget = align4(fixed_budget) + uint64_t{e - s};
+        }
+        if (fixed_budget > kMaxRomSizeBytes) {
+            return set_error(error, "Patched NitroFS ROM exceeds 512 MiB limit");
+        }
+    }
+
+    // Read all winning override payloads within the remaining 512 MiB budget.
+    uint64_t running_budget = fixed_budget;
+    std::unordered_map<uint32_t, std::vector<uint8_t>> override_bytes;
+    override_bytes.reserve(overrides_by_fid.size());
+    for (const auto& [fid, src] : overrides_by_fid) {
+        const uint64_t aligned_cur = align4(running_budget);
+        if (aligned_cur > kMaxRomSizeBytes) {
+            return set_error(error, "Patched NitroFS ROM exceeds 512 MiB limit");
+        }
+        const size_t remaining_budget = static_cast<size_t>(kMaxRomSizeBytes - aligned_cur);
+        std::vector<uint8_t> data;
+        if (!read_layer_file_contained(src.layer_folder, src.rel_romfs_path, remaining_budget, &data, error)) {
+            return false;
+        }
+        running_budget = aligned_cur + data.size();
+        override_bytes.emplace(fid, std::move(data));
+    }
 
     std::vector<uint8_t> patched(rom.begin(), rom.begin() + static_cast<std::ptrdiff_t>(preserve_end));
     while ((patched.size() % 4u) != 0u) patched.push_back(0x00u);

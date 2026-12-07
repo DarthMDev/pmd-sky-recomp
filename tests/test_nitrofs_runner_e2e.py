@@ -344,7 +344,7 @@ class TestNitroFSRunnerE2E(unittest.TestCase):
             if EXPLICIT_RUNNER_PATH is not None or os.environ.get("SKY_E2E_RUNNER"):
                 raise AssertionError(f"Requested runner binary not found: {runner}")
             raise unittest.SkipTest("nds_runner binary not built yet (skipping live E2E check)")
-        cls.runner_bin = runner
+        cls.runner_bin = runner.resolve()
 
     def _run_probe(
         self,
@@ -366,7 +366,12 @@ class TestNitroFSRunnerE2E(unittest.TestCase):
             str(rom_path),
             *extra_args,
         ]
-        return subprocess.run(cmd, capture_output=True, text=True, check=False)
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30)
+        except subprocess.TimeoutExpired as exc:
+            raise AssertionError(
+                f"nds_runner timed out after 30s for cmd={cmd}\nSTDOUT:\n{exc.stdout}\nSTDERR:\n{exc.stderr}"
+            ) from exc
 
     @staticmethod
     def _parse_arm9_regs(stderr: str) -> tuple[int, int]:
@@ -492,17 +497,20 @@ class TestNitroFSRunnerE2E(unittest.TestCase):
             res_both = self._run_probe(
                 console_dir, rom_path, ["--mods-manifest", str(manifest_one), "--mods-dir", str(mods_dir)]
             )
-            self.assertNotEqual(res_both.returncode, 0)
+            self.assertEqual(res_both.returncode, 2, msg=res_both.stderr)
+            self.assertIn("--mods-manifest and --mods-dir cannot be used together", res_both.stderr)
 
             # 6b. Missing manifest
             res_missing = self._run_probe(console_dir, rom_path, ["--mods-manifest", str(root / "missing.json")])
-            self.assertNotEqual(res_missing.returncode, 0)
+            self.assertEqual(res_missing.returncode, 1, msg=res_missing.stderr)
+            self.assertIn("NitroFS mod mounting failed", res_missing.stderr)
 
             # 6c. Malformed JSON
             bad_json = root / "bad.json"
             bad_json.write_text("{not json", encoding="utf-8")
             res_bad_json = self._run_probe(console_dir, rom_path, ["--mods-manifest", str(bad_json)])
-            self.assertNotEqual(res_bad_json.returncode, 0)
+            self.assertEqual(res_bad_json.returncode, 1, msg=res_bad_json.stderr)
+            self.assertIn("NitroFS mod mounting failed", res_bad_json.stderr)
 
             # 6d. Non-existent NitroFS path (strict replacement-only)
             adder_dir = root / "adder_mod"
@@ -519,7 +527,8 @@ class TestNitroFSRunnerE2E(unittest.TestCase):
                 encoding="utf-8",
             )
             res_adder = self._run_probe(console_dir, rom_path, ["--mods-manifest", str(adder_manifest)])
-            self.assertNotEqual(res_adder.returncode, 0)
+            self.assertEqual(res_adder.returncode, 1, msg=res_adder.stderr)
+            self.assertIn("cannot add new NitroFS path", res_adder.stderr)
 
             # 6e. Symlink inside mod layer (non-Windows)
             if sys.platform != "win32":
@@ -539,7 +548,8 @@ class TestNitroFSRunnerE2E(unittest.TestCase):
                     encoding="utf-8",
                 )
                 res_sym = self._run_probe(console_dir, rom_path, ["--mods-manifest", str(sym_manifest)])
-                self.assertNotEqual(res_sym.returncode, 0)
+                self.assertEqual(res_sym.returncode, 1, msg=res_sym.stderr)
+                self.assertIn("Symlinks are not allowed", res_sym.stderr)
 
 
 if __name__ == "__main__":

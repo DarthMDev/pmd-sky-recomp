@@ -191,6 +191,7 @@ class TestNitroFSSynthetic(unittest.TestCase):
             self.assertEqual(applied, [("asset_mod", 2)])
 
         patched_rom = fs.build_patched_rom(base_rom)
+        unpadded = fs.build_patched_rom(base_rom, pad_to_power_of_two=False)
         reparsed = NitroFS.from_rom(patched_rom)
         self.assertEqual(reparsed.file_ids, orig_ids)
         self.assertEqual(reparsed.unmapped_fat_entries, overlays)
@@ -199,13 +200,11 @@ class TestNitroFSSynthetic(unittest.TestCase):
         self.assertEqual(reparsed.files["data/short.bin"], b"MUCH_LONGER_REPLACEMENT_DATA")
         self.assertEqual(len(patched_rom) & (len(patched_rom) - 1), 0)
         used_sz = struct.unpack_from("<I", patched_rom, 0x80)[0]
-        self.assertLessEqual(used_sz, len(patched_rom))
+        self.assertEqual(used_sz, len(unpadded))
+        self.assertGreater(len(patched_rom), used_sz)
         self.assertEqual(patched_rom[used_sz:], b"\xff" * (len(patched_rom) - used_sz))
         hdr_crc = struct.unpack_from("<H", patched_rom, 0x15E)[0]
         self.assertEqual(hdr_crc, _nds_crc16(patched_rom[:0x15E]))
-
-        unpadded = fs.build_patched_rom(base_rom, pad_to_power_of_two=False)
-        self.assertEqual(struct.unpack_from("<I", unpadded, 0x80)[0], len(unpadded))
 
     def test_build_patched_rom_updates_device_capacity_across_power_of_two(self):
         base = bytearray(synthetic_rom({"data/payload.bin": b"INIT"}))

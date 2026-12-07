@@ -321,7 +321,13 @@ public partial class MainViewModel : ViewModelBase
 
         try
         {
-            Mods.RefreshMods();
+            if (!Mods.TryRefreshMods(out var modExportError))
+            {
+                StatusMessage = $"Failed to prepare active_mods.json: {modExportError}";
+                ProgressText = "Launch Error";
+                ProgressValue = 0;
+                return Task.CompletedTask;
+            }
             var manifestPath = Mods.EnabledCount > 0
                 ? RomPreparationService.GetActiveModsManifestPath()
                 : null;
