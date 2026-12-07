@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.12.2",
+  "checkpoint_id": "01M99044T07ACYVX9NCDDDYXM4",
+  "strategy": "manual-commit",
+  "branch": "feat/milestone4-custom-asm-profiles",
+  "checkpoints_count": 5,
+  "files_touched": [
+    ".github/workflows/ci.yml",
+    "patches/ndsrecomp-sky-custom-asm.patch",
+    "scripts/build.py",
+    "scripts/launcher.py",
+    "scripts/setup_third_party.sh",
+    "src/SkyRecompiled.Launcher/Models/LauncherModels.cs",
+    "src/SkyRecompiled.Launcher/Services/CustomAsmProfileService.cs",
+    "src/SkyRecompiled.Launcher/Services/RomPreparationService.cs",
+    "src/SkyRecompiled.Launcher/ViewModels/LogsSavesViewModel.cs",
+    "src/SkyRecompiled.Launcher/ViewModels/MainViewModel.cs",
+    "src/SkyRecompiled.Launcher/Views/PlayView.axaml",
+    "src/SkyRecompiled.Launcher/Views/PlayView.axaml.cs",
+    "tests/SkyRecompiled.Launcher.Tests/Program.cs",
+    "tests/test_custom_asm_e2e.py",
+    "tests/test_launcher.py",
+    "tests/test_prepare_rom.py",
+    "translator/prepare_rom.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 37,
+    "layers": {
+      "betterleaks": 19,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 13,
+      "credentialed_uri": 0,
+      "entropy": 5,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
