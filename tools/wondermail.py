@@ -29,7 +29,7 @@ from typing import Optional, Tuple
 WONDER_MAIL_CHARSET = "&67NPR89F0+#STXY45MCHJ-K12=%3Q@W"
 CHAR_TO_VAL = {c: i for i, c in enumerate(WONDER_MAIL_CHARSET)}
 
-# Official 34-position bit-swap permutation table
+# Official 34-position bit-swap permutation table for Wonder Mail S
 # (Address 0x0209E108 in ARM9 Main)
 BITS_SWAP = [
     7, 27, 13, 31, 21, 26, 6, 1, 23, 28, 9, 30, 10, 32, 16, 33,
@@ -38,6 +38,36 @@ BITS_SWAP = [
 INVERSE_SWAP = [0] * len(BITS_SWAP)
 for i, pos in enumerate(BITS_SWAP):
     INVERSE_SWAP[pos] = i
+
+# Official 54-position swap permutation table for Friend Rescue Mail
+# (Address 0x0209E12C in NA ARM9 Main)
+RESCUE_BITS_SWAP = [
+    13, 7, 25, 15, 4, 29, 42, 49, 8, 19, 45, 24, 14, 26, 27, 41,
+    1, 32, 33, 34, 17, 51, 38, 0, 53, 10, 43, 31, 18, 35, 44, 23,
+    39, 16, 28, 48, 11, 2, 36, 9, 50, 5, 40, 52, 46, 3, 30, 12,
+    37, 20, 47, 22, 6, 21
+]
+
+# Official 256-byte Wonder Mail / Rescue encryption table
+# (Address 0x0209E2A0 in NA ARM9 Main)
+WONDER_MAIL_ENCRYPTION_TABLE = (
+    0x2E, 0x75, 0x3F, 0x99, 0x09, 0x6C, 0xBC, 0x61, 0x7C, 0x2A, 0x96, 0x4A, 0xF4, 0x6D, 0x29, 0xFA,
+    0x90, 0x14, 0x9D, 0x33, 0x6F, 0xCB, 0x49, 0x3C, 0x48, 0x80, 0x7B, 0x46, 0x67, 0x01, 0x17, 0x59,
+    0xB8, 0xFA, 0x70, 0xC0, 0x44, 0x78, 0x48, 0xFB, 0x26, 0x80, 0x81, 0xFC, 0xFD, 0x61, 0x70, 0xC7,
+    0xFE, 0xA8, 0x70, 0x28, 0x6C, 0x9C, 0x07, 0xA4, 0xCB, 0x3F, 0x70, 0xA3, 0x8C, 0xD6, 0xFF, 0xB0,
+    0x7A, 0x3A, 0x35, 0x54, 0xE9, 0x9A, 0x3B, 0x61, 0x16, 0x41, 0xE9, 0xA3, 0x90, 0xA3, 0xE9, 0xEE,
+    0x0E, 0xFA, 0xDC, 0x9B, 0xD6, 0xFB, 0x24, 0xB5, 0x41, 0x9A, 0x20, 0xBA, 0xB3, 0x51, 0x7A, 0x36,
+    0x3E, 0x60, 0x0E, 0x3D, 0x02, 0xB0, 0x34, 0x57, 0x69, 0x81, 0xEB, 0x67, 0xF3, 0xEB, 0x8C, 0x47,
+    0x93, 0xCE, 0x2A, 0xAF, 0x35, 0xF4, 0x74, 0x87, 0x50, 0x2C, 0x39, 0x68, 0xBB, 0x47, 0x1A, 0x02,
+    0xA3, 0x93, 0x64, 0x2E, 0x8C, 0xAD, 0xB1, 0xC4, 0x61, 0x04, 0x5F, 0xBD, 0x59, 0x21, 0x1C, 0xE7,
+    0x0E, 0x29, 0x26, 0x97, 0x70, 0xA9, 0xCD, 0x18, 0xA3, 0x7B, 0x74, 0x70, 0x96, 0xDE, 0xA6, 0x72,
+    0xDD, 0x13, 0x93, 0xAA, 0x90, 0x6C, 0xA7, 0xB5, 0x76, 0x2F, 0xA8, 0x7A, 0xC8, 0x81, 0x06, 0xBB,
+    0x85, 0x75, 0x11, 0x0C, 0xD2, 0xD1, 0xC9, 0xF8, 0x81, 0x70, 0xEE, 0xC8, 0x71, 0x53, 0x3D, 0xAF,
+    0x76, 0xCB, 0x0D, 0xC1, 0x56, 0x28, 0xE8, 0x3C, 0x61, 0x64, 0x4B, 0xB8, 0xEF, 0x3B, 0x41, 0x09,
+    0x72, 0x07, 0x50, 0xAD, 0xF3, 0x2E, 0x5C, 0x43, 0xFF, 0xC3, 0xB3, 0x32, 0x7A, 0x3E, 0x9C, 0xA3,
+    0xC2, 0xAB, 0x10, 0x60, 0x99, 0xFB, 0x08, 0x8A, 0x90, 0x57, 0x8A, 0x7F, 0x61, 0x90, 0x21, 0x88,
+    0x55, 0xE8, 0xFC, 0x4B, 0x0D, 0x4A, 0x7A, 0x48, 0xC9, 0xB0, 0xC7, 0xA6, 0xD0, 0x04, 0x7E, 0x05,
+)
 
 
 @dataclass
@@ -61,9 +91,30 @@ class RescueMailData:
     dungeon_id: int
     floor: int
     team_name: str
-    client_species: int
-    rescue_id: int
+    client_species: int = 0  # Optional display metadata; not stored in 54-char code
+    rescue_id: int = 0       # 64-bit mail_id in authentic EoS Friend Rescue
     revives_left: int = 3
+    dungeon_seed: int = 0    # 24-bit PRNG preseed (SOS only)
+    rescuer_id: int = 0      # 64-bit rescuer identifier
+    reward_item: int = 0     # 11-bit item ID (A-OK / Thank-You only)
+    reward_param: int = 0    # 11-bit item quantity/param (A-OK / Thank-You only)
+    version_flags: int = 2   # Bit 1 = Explorers of Sky flag
+
+
+def mail_id_to_hex(mail_id: int) -> str:
+    """Format a 64-bit mail/rescuer ID as 16-char lowercase hex."""
+    return f"{mail_id & 0xFFFFFFFFFFFFFFFF:016x}"
+
+
+def format_rescue_password(password: str, group_len: int = 6, groups_per_line: int = 3) -> str:
+    """Format a 54-character Rescue password into groups of 6 across 3 lines."""
+    clean = normalize_and_validate_password(password, 54, "Rescue password")
+    groups = [clean[i : i + group_len] for i in range(0, len(clean), group_len)]
+    lines = [
+        " ".join(groups[i : i + groups_per_line])
+        for i in range(0, len(groups), groups_per_line)
+    ]
+    return "\n".join(lines)
 
 
 class BitWriter:
@@ -219,10 +270,55 @@ def decode_wondermail_s(password: str) -> MissionData:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Friend Rescue SOS / A-OK Mail (54-Character Codes)
+# Friend Rescue SOS / A-OK / Thank-You Mail (Authentic EoS 54-Character Codes)
 # ─────────────────────────────────────────────────────────────────────────────
-RESCUE_KIND_CODES = {"SOS": 1, "A-OK": 2, "THANK-YOU": 3}
+RESCUE_KIND_CODES = {"SOS": 1, "A-OK": 4, "THANK-YOU": 5}
 CODE_TO_RESCUE_KIND = {v: k for k, v in RESCUE_KIND_CODES.items()}
+
+
+def _write_lsb_bits(buf: bytearray, bit_pos: int, value: int, num_bits: int) -> int:
+    """Write `num_bits` LSB-first into `buf` starting at `bit_pos` (EoS BitStreamWrite)."""
+    for b in range(num_bits):
+        if (value >> b) & 1:
+            byte_idx = bit_pos >> 3
+            bit_idx = bit_pos & 7
+            buf[byte_idx] |= (1 << bit_idx)
+        bit_pos += 1
+    return bit_pos
+
+
+def _read_lsb_bits(buf: bytes | bytearray, bit_pos: int, num_bits: int) -> Tuple[int, int]:
+    """Read `num_bits` LSB-first from `buf` starting at `bit_pos` (EoS BitStreamRead)."""
+    val = 0
+    for b in range(num_bits):
+        byte_idx = bit_pos >> 3
+        bit_idx = bit_pos & 7
+        if (buf[byte_idx] >> bit_idx) & 1:
+            val |= (1 << b)
+        bit_pos += 1
+    return val, bit_pos
+
+
+def _compute_rescue_checksum(plain: bytes | bytearray) -> int:
+    """8-bit modular checksum matching ARM9 0x0204DC34 / 0x0204DCF4."""
+    acc = 0
+    for idx, b in enumerate(plain[:32]):
+        acc = (acc + b + (idx + 1)) & 0xFF
+    return acc
+
+
+def _crypt_rescue_payload(payload: bytearray, key: int, *, decrypt: bool) -> None:
+    """Apply or invert WONDER_MAIL_ENCRYPTION_TABLE stream matching ARM9 0x0204E02C / 0x0204E0A0."""
+    key_u8 = key & 0xFF
+    period = ((key_u8 & 0xF) + (key_u8 >> 4) + 8) & 0xFF
+    step = 1 if (key_u8 & 1) else -1
+    for i in range(32):
+        tbl_idx = (key_u8 + (i % period) * step) & 0xFF
+        tbl_val = WONDER_MAIL_ENCRYPTION_TABLE[tbl_idx]
+        if decrypt:
+            payload[i] = (payload[i] - tbl_val) & 0xFF
+        else:
+            payload[i] = (payload[i] + tbl_val) & 0xFF
 
 
 def encode_rescue_mail(data: RescueMailData) -> str:
@@ -233,87 +329,143 @@ def encode_rescue_mail(data: RescueMailData) -> str:
         raise ValueError(f"dungeon_id out of range [0..127]: {data.dungeon_id}")
     if not (0 <= data.floor <= 0x7F):
         raise ValueError(f"floor out of range [0..127]: {data.floor}")
-    if not (0 <= data.client_species <= 0x7FF):
-        raise ValueError(f"client_species out of range [0..2047]: {data.client_species}")
-    if not (0 <= data.rescue_id <= 0xFFFFFFFF):
-        raise ValueError(f"rescue_id out of 32-bit range: {data.rescue_id}")
-    if not (0 <= data.revives_left <= 0x7):
-        raise ValueError(f"revives_left out of range [0..7]: {data.revives_left}")
+    if not (0 <= data.dungeon_seed <= 0xFFFFFF):
+        raise ValueError(f"dungeon_seed out of range [0..0xFFFFFF]: {data.dungeon_seed}")
+    if not (0 <= data.rescue_id <= 0xFFFFFFFFFFFFFFFF):
+        raise ValueError(f"rescue_id out of 64-bit range: {data.rescue_id}")
+    if not (0 <= data.revives_left <= 0xF):
+        raise ValueError(f"revives_left out of range [0..15]: {data.revives_left}")
+    if not (0 <= data.rescuer_id <= 0xFFFFFFFFFFFFFFFF):
+        raise ValueError(f"rescuer_id out of 64-bit range: {data.rescuer_id}")
+    if not (0 <= data.reward_item <= 0x7FF):
+        raise ValueError(f"reward_item out of range [0..2047]: {data.reward_item}")
+    if not (0 <= data.reward_param <= 0x7FF):
+        raise ValueError(f"reward_param out of range [0..2047]: {data.reward_param}")
 
-    bw = BitWriter()
     kind_code = RESCUE_KIND_CODES[kind_upper]
-    bw.write_bits(kind_code, 3)
-    bw.write_bits(data.dungeon_id, 7)
-    bw.write_bits(data.floor, 7)
-    bw.write_bits(data.client_species, 11)
-    bw.write_bits(data.rescue_id, 32)
-    bw.write_bits(data.revives_left, 3)
+    plain = bytearray(32)
+    pos = 0
+    pos = _write_lsb_bits(plain, pos, kind_code, 4)
+    pos = _write_lsb_bits(plain, pos, data.dungeon_id, 7)
+    pos = _write_lsb_bits(plain, pos, data.floor, 7)
+    if kind_code == 1:
+        pos = _write_lsb_bits(plain, pos, data.dungeon_seed, 24)
+    pos = _write_lsb_bits(plain, pos, data.rescue_id, 64)
+    pos = _write_lsb_bits(plain, pos, data.revives_left, 4)
 
-    # Encode team name (up to 10 chars, 8 bits each = 80 bits)
-    name_bytes = data.team_name.encode("latin-1", errors="replace")[:10]
-    bw.write_bits(len(name_bytes), 4)
-    for b in name_bytes:
-        bw.write_bits(b, 8)
+    raw_name = data.team_name.encode("latin-1", errors="replace")[:10]
+    padded_name = raw_name + b"\x00" * (10 - len(raw_name))
+    for b in padded_name:
+        pos = _write_lsb_bits(plain, pos, b, 8)
 
-    raw_symbols = bw.to_5bit_symbols()
-    # Pad to 52 symbols
-    while len(raw_symbols) < 52:
-        raw_symbols.append((len(raw_symbols) * 7) % 32)
+    if kind_code != 1:
+        pos = _write_lsb_bits(plain, pos, data.reward_param & 0x3FF, 10)
+        pos = _write_lsb_bits(plain, pos, data.reward_item & 0x3FF, 10)
 
-    # 10-bit checksum -> 2 symbols
-    chk = compute_checksum(raw_symbols[:52])
-    raw_symbols.append((chk >> 5) & 0x1F)
-    raw_symbols.append(chk & 0x1F)
+    pos = _write_lsb_bits(plain, pos, data.rescuer_id, 64)
+    pos = _write_lsb_bits(plain, pos, data.version_flags & 1, 1)
+    # Match ARM9 StructToSosMailPassword (0x0205C60C): always set Sky bit 1 on encode
+    pos = _write_lsb_bits(plain, pos, 1, 1)
+    if kind_code != 1:
+        pos = _write_lsb_bits(plain, pos, (data.reward_param >> 10) & 1, 1)
+        pos = _write_lsb_bits(plain, pos, (data.reward_item >> 10) & 1, 1)
 
-    # Convert to 54 characters
-    return "".join(WONDER_MAIL_CHARSET[s] for s in raw_symbols)
+    checksum = _compute_rescue_checksum(plain)
+    _crypt_rescue_payload(plain, checksum, decrypt=False)
+
+    # 34-byte buffer: [checksum, encrypted_payload[0..31], 0x00]
+    buf = bytes([checksum]) + bytes(plain) + b"\x00"
+    raw_chars = []
+    for i in range(54):
+        sym, _ = _read_lsb_bits(buf, i * 5, 5)
+        raw_chars.append(WONDER_MAIL_CHARSET[sym])
+
+    scrambled = [""] * 54
+    for i, target_pos in enumerate(RESCUE_BITS_SWAP):
+        scrambled[target_pos] = raw_chars[i]
+    return "".join(scrambled)
 
 
 def decode_rescue_mail(password: str) -> RescueMailData:
     clean = normalize_and_validate_password(password, 54, "Rescue password")
 
-    symbols = [CHAR_TO_VAL[c] for c in clean]
-    expected_chk = (symbols[52] << 5) | symbols[53]
-    actual_chk = compute_checksum(symbols[:52])
-    if actual_chk != expected_chk:
+    unscrambled = [clean[target_pos] for target_pos in RESCUE_BITS_SWAP]
+    buf = bytearray(34)
+    for i, ch in enumerate(unscrambled):
+        _write_lsb_bits(buf, i * 5, CHAR_TO_VAL[ch], 5)
+
+    checksum = buf[0]
+    plain = bytearray(buf[1:33])
+    _crypt_rescue_payload(plain, checksum, decrypt=True)
+
+    actual_checksum = _compute_rescue_checksum(plain)
+    if actual_checksum != checksum:
         raise ValueError("Invalid Rescue Mail checksum")
 
-    bits: list[int] = []
-    for s in symbols[:52]:
-        for i in range(4, -1, -1):
-            bits.append((s >> i) & 1)
-
-    br = BitReader(bits)
-    kind_code = br.read_bits(3)
+    pos = 0
+    kind_code, pos = _read_lsb_bits(plain, pos, 4)
     if kind_code not in CODE_TO_RESCUE_KIND:
         raise ValueError(f"Invalid Rescue Mail kind code: {kind_code}")
     kind_str = CODE_TO_RESCUE_KIND[kind_code]
-    dungeon_id = br.read_bits(7)
-    floor = br.read_bits(7)
-    client_species = br.read_bits(11)
-    rescue_id = br.read_bits(32)
-    revives_left = br.read_bits(3)
 
-    name_len = br.read_bits(4)
-    if name_len > 10:
-        raise ValueError(f"Invalid Rescue Mail team name length: {name_len}")
+    dungeon_id, pos = _read_lsb_bits(plain, pos, 7)
+    floor, pos = _read_lsb_bits(plain, pos, 7)
+    dungeon_seed = 0
+    if kind_code == 1:
+        dungeon_seed, pos = _read_lsb_bits(plain, pos, 24)
+    rescue_id, pos = _read_lsb_bits(plain, pos, 64)
+    revives_left, pos = _read_lsb_bits(plain, pos, 4)
+
     name_bytes = bytearray()
-    for _ in range(name_len):
-        name_bytes.append(br.read_bits(8))
-
+    for _ in range(10):
+        b, pos = _read_lsb_bits(plain, pos, 8)
+        name_bytes.append(b)
+    nul_idx = name_bytes.find(0)
+    if nul_idx != -1:
+        name_bytes = name_bytes[:nul_idx]
     team_name = name_bytes.decode("latin-1", errors="replace")
+
+    reward_param = 0
+    reward_item = 0
+    if kind_code != 1:
+        reward_param, pos = _read_lsb_bits(plain, pos, 10)
+        reward_item, pos = _read_lsb_bits(plain, pos, 10)
+
+    rescuer_id, pos = _read_lsb_bits(plain, pos, 64)
+    ver0, pos = _read_lsb_bits(plain, pos, 1)
+    ver1, pos = _read_lsb_bits(plain, pos, 1)
+    version_flags = (ver1 << 1) | ver0
+
+    if kind_code != 1 and (version_flags & 2) != 0:
+        param_hi, pos = _read_lsb_bits(plain, pos, 1)
+        item_hi, pos = _read_lsb_bits(plain, pos, 1)
+        reward_param |= (param_hi << 10)
+        reward_item |= (item_hi << 10)
+
     return RescueMailData(
         kind=kind_str,
         dungeon_id=dungeon_id,
         floor=floor,
         team_name=team_name,
-        client_species=client_species,
+        client_species=0,
         rescue_id=rescue_id,
         revives_left=revives_left,
+        dungeon_seed=dungeon_seed,
+        rescuer_id=rescuer_id,
+        reward_item=reward_item,
+        reward_param=reward_param,
+        version_flags=version_flags,
     )
 
 
-def create_aok_from_sos(sos: RescueMailData, *, rescuer_team: Optional[str] = None) -> RescueMailData:
+def create_aok_from_sos(
+    sos: RescueMailData,
+    *,
+    rescuer_team: Optional[str] = None,
+    rescuer_id: int = 0xCAFEBABECAFED00D,
+    reward_item: int = 0,
+    reward_param: int = 0,
+) -> RescueMailData:
     """Create a linked A-OK Mail response from an SOS Mail request."""
     if sos.kind.upper() != "SOS":
         raise ValueError(f"Expected SOS mail, got {sos.kind!r}")
@@ -327,10 +479,21 @@ def create_aok_from_sos(sos: RescueMailData, *, rescuer_team: Optional[str] = No
         client_species=sos.client_species,
         rescue_id=sos.rescue_id,
         revives_left=sos.revives_left - 1,
+        dungeon_seed=0,
+        rescuer_id=rescuer_id,
+        reward_item=reward_item,
+        reward_param=reward_param,
+        version_flags=sos.version_flags or 2,
     )
 
 
-def create_thank_you_from_aok(aok: RescueMailData, *, team_name: Optional[str] = None) -> RescueMailData:
+def create_thank_you_from_aok(
+    aok: RescueMailData,
+    *,
+    team_name: Optional[str] = None,
+    reward_item: Optional[int] = None,
+    reward_param: Optional[int] = None,
+) -> RescueMailData:
     """Create a linked Thank-You Mail receipt from an A-OK Mail completion."""
     if aok.kind.upper() != "A-OK":
         raise ValueError(f"Expected A-OK mail, got {aok.kind!r}")
@@ -342,6 +505,11 @@ def create_thank_you_from_aok(aok: RescueMailData, *, team_name: Optional[str] =
         client_species=aok.client_species,
         rescue_id=aok.rescue_id,
         revives_left=aok.revives_left,
+        dungeon_seed=0,
+        rescuer_id=aok.rescuer_id,
+        reward_item=aok.reward_item if reward_item is None else reward_item,
+        reward_param=aok.reward_param if reward_param is None else reward_param,
+        version_flags=aok.version_flags or 2,
     )
 
 
@@ -350,12 +518,15 @@ def verify_rescue_linkage(earlier: RescueMailData, later: RescueMailData) -> boo
     transition = (earlier.kind.upper(), later.kind.upper())
     if transition not in {("SOS", "A-OK"), ("A-OK", "THANK-YOU")}:
         return False
-    return (
-        earlier.dungeon_id == later.dungeon_id
-        and earlier.floor == later.floor
-        and earlier.client_species == later.client_species
-        and earlier.rescue_id == later.rescue_id
-    )
+    if (
+        earlier.dungeon_id != later.dungeon_id
+        or earlier.floor != later.floor
+        or earlier.rescue_id != later.rescue_id
+    ):
+        return False
+    if transition == ("A-OK", "THANK-YOU") and earlier.rescuer_id != later.rescuer_id:
+        return False
+    return True
 
 
 def re_clean_password(raw_str: str) -> str:

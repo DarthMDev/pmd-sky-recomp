@@ -195,6 +195,20 @@ internal static class Program
                argsWithMods[^2] == "--mods-manifest" &&
                argsWithMods[^1] == "/tmp/active_mods.json",
                "Appends --mods-manifest <path> when active mods exist");
+
+        var argsWithRescue = RomPreparationService.BuildLaunchArguments(
+            "/tmp/console",
+            "/tmp/game.toml",
+            "/tmp/sky.nds",
+            "/tmp/pmdsky.sav",
+            "/tmp/savestates",
+            "/tmp/sky_settings.toml",
+            rescueEndpoint: "https://rescue.example",
+            rescueOffline: true);
+        Assert(argsWithRescue.Contains("--rescue-endpoint") &&
+               argsWithRescue.Contains("https://rescue.example") &&
+               argsWithRescue.Contains("--rescue-offline"),
+               "Forwards rescue endpoint and offline flag when supplied");
     }
 
     private static void TestLocateEngineBinaries()

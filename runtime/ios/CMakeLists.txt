@@ -35,6 +35,8 @@ foreach(bank IN ITEMS NDS_TITLE_BANK_DIR NDS_TITLE_BANK_DIRS
 endforeach()
 add_subdirectory("${SKY_NDSRECOMP_DIR}/runner" runner EXCLUDE_FROM_ALL)
 
+find_package(Threads REQUIRED)
+
 add_library(sky_runtime_enhancements STATIC
     "${CMAKE_CURRENT_LIST_DIR}/../gpu2d/widescreen_ppu.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../camera/dungeon_camera.cpp"
@@ -45,9 +47,23 @@ add_library(sky_runtime_enhancements STATIC
     "${CMAKE_CURRENT_LIST_DIR}/../ui/remaster_hud.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../ui/guest_ui_state.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../nitrofs/nitrofs_mod_loader.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../rescue/rescue_mail_codec.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../rescue/guest_rescue_bridge.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../rescue/rescue_http_client.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../rescue/rescue_http_client_apple.mm"
+    "${CMAKE_CURRENT_LIST_DIR}/../rescue/online_rescue_service.cpp"
     "${SKY_NDSRECOMP_DIR}/../recomp-ui/src/common/recomp_runtime_ui.c"
 )
 target_compile_features(sky_runtime_enhancements PUBLIC cxx_std_20)
+set_source_files_properties(
+    "${CMAKE_CURRENT_LIST_DIR}/../rescue/rescue_http_client_apple.mm"
+    PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
+)
+set_target_properties(sky_runtime_enhancements PROPERTIES
+    OBJCXX_STANDARD 20
+    OBJCXX_STANDARD_REQUIRED ON
+)
+target_link_libraries(sky_runtime_enhancements PUBLIC Threads::Threads "-framework Foundation")
 target_include_directories(sky_runtime_enhancements PUBLIC
     "${CMAKE_CURRENT_LIST_DIR}/../../include"
     "${CMAKE_CURRENT_LIST_DIR}/.."

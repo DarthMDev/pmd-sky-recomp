@@ -59,6 +59,11 @@ struct SymbolAddresses {
     uint32_t BAG_ITEMS_PTR_MIRROR;
     uint32_t WONDER_MAIL_BITS_MAP;
     uint32_t WONDER_MAIL_BITS_SWAP;
+    uint32_t ARM9_UNKNOWN_TABLE__NA_209E12C;
+    uint32_t WONDER_MAIL_ENCRYPTION_TABLE;
+    uint32_t GetSosMailCount;
+    uint32_t GetMaxRescueAttempts;
+    uint32_t TEAM_NAME;
 };
 
 inline constexpr SymbolAddresses NA = {
@@ -107,6 +112,11 @@ inline constexpr SymbolAddresses NA = {
     .BAG_ITEMS_PTR_MIRROR = 0x020AF6B8,
     .WONDER_MAIL_BITS_MAP = 0x0209E0E8,
     .WONDER_MAIL_BITS_SWAP = 0x0209E108,
+    .ARM9_UNKNOWN_TABLE__NA_209E12C = 0x0209E12C,
+    .WONDER_MAIL_ENCRYPTION_TABLE = 0x0209E2A0,
+    .GetSosMailCount = 0x0205B97C,
+    .GetMaxRescueAttempts = 0x02051380,
+    .TEAM_NAME = 0x022AB918,
 };
 
 inline constexpr SymbolAddresses EU = {
@@ -155,6 +165,11 @@ inline constexpr SymbolAddresses EU = {
     .BAG_ITEMS_PTR_MIRROR = 0x020AFF70,
     .WONDER_MAIL_BITS_MAP = 0x0209E66C,
     .WONDER_MAIL_BITS_SWAP = 0x0209E68C,
+    .ARM9_UNKNOWN_TABLE__NA_209E12C = 0x0209E6B0,
+    .WONDER_MAIL_ENCRYPTION_TABLE = 0x0209E824,
+    .GetSosMailCount = 0x0205BCF8,
+    .GetMaxRescueAttempts = 0x020516B8,
+    .TEAM_NAME = 0x022AC258,
 };
 
 /// Returns the constexpr symbol address table for the specified ROM region.

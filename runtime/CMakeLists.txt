@@ -6,6 +6,8 @@ if(NOT DEFINED NDS_RECOMP_UI_ROOT AND NOT DEFINED ENV{RECOMP_UI_ROOT})
         "Path to the pinned recomp-ui checkout")
 endif()
 
+find_package(Threads REQUIRED)
+
 add_library(sky_runtime_enhancements STATIC
     "${CMAKE_CURRENT_LIST_DIR}/gpu2d/widescreen_ppu.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/camera/dungeon_camera.cpp"
@@ -16,9 +18,36 @@ add_library(sky_runtime_enhancements STATIC
     "${CMAKE_CURRENT_LIST_DIR}/ui/remaster_hud.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/ui/guest_ui_state.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/nitrofs/nitrofs_mod_loader.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/rescue/rescue_mail_codec.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/rescue/guest_rescue_bridge.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/rescue/rescue_http_client.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/rescue/online_rescue_service.cpp"
     "${NDS_RECOMP_UI_ROOT}/src/common/recomp_runtime_ui.c"
 )
 target_compile_features(sky_runtime_enhancements PUBLIC cxx_std_20)
+target_link_libraries(sky_runtime_enhancements PUBLIC Threads::Threads)
+if(APPLE)
+    target_sources(sky_runtime_enhancements PRIVATE
+        "${CMAKE_CURRENT_LIST_DIR}/rescue/rescue_http_client_apple.mm"
+    )
+    set_source_files_properties(
+        "${CMAKE_CURRENT_LIST_DIR}/rescue/rescue_http_client_apple.mm"
+        PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
+    )
+    set_target_properties(sky_runtime_enhancements PROPERTIES
+        OBJCXX_STANDARD 20
+        OBJCXX_STANDARD_REQUIRED ON
+    )
+    target_link_libraries(sky_runtime_enhancements PUBLIC "-framework Foundation")
+elseif(WIN32)
+    target_link_libraries(sky_runtime_enhancements PUBLIC winhttp)
+elseif(UNIX)
+    find_package(CURL QUIET)
+    if(CURL_FOUND)
+        target_link_libraries(sky_runtime_enhancements PUBLIC CURL::libcurl)
+        target_compile_definitions(sky_runtime_enhancements PUBLIC SKY_HAVE_LIBCURL=1)
+    endif()
+endif()
 target_include_directories(sky_runtime_enhancements PUBLIC
     "${PROJECT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_LIST_DIR}"
@@ -75,3 +104,12 @@ else()
     target_compile_options(nitrofs_runtime_test PRIVATE -UNDEBUG)
 endif()
 add_test(NAME nitrofs_runtime_test COMMAND nitrofs_runtime_test)
+
+add_executable(rescue_runtime_test "${PROJECT_SOURCE_DIR}/tests/rescue_runtime_test.cpp")
+target_link_libraries(rescue_runtime_test PRIVATE sky_runtime_enhancements)
+if(MSVC)
+    target_compile_options(rescue_runtime_test PRIVATE /UNDEBUG)
+else()
+    target_compile_options(rescue_runtime_test PRIVATE -UNDEBUG)
+endif()
+add_test(NAME rescue_runtime_test COMMAND rescue_runtime_test)

@@ -447,7 +447,9 @@ public class RomPreparationService
         string savestateDir,
         string skySettingsPath,
         string? modsManifestPath = null,
-        bool disableSkyHooks = false)
+        bool disableSkyHooks = false,
+        string? rescueEndpoint = null,
+        bool rescueOffline = false)
     {
         var args = new List<string>
         {
@@ -473,6 +475,15 @@ public class RomPreparationService
         if (disableSkyHooks)
         {
             args.Add("--disable-sky-hooks");
+        }
+        if (!string.IsNullOrWhiteSpace(rescueEndpoint))
+        {
+            args.Add("--rescue-endpoint");
+            args.Add(rescueEndpoint.Trim());
+        }
+        if (rescueOffline)
+        {
+            args.Add("--rescue-offline");
         }
         return args;
     }
@@ -510,6 +521,7 @@ public class RomPreparationService
         Directory.CreateDirectory(savestateDir);
 
         var skySettingsPath = GetSkySettingsPath();
+        var prefs = LoadPreferences();
         var logPath = GetLogPath();
         var psi = new ProcessStartInfo
         {
@@ -520,7 +532,16 @@ public class RomPreparationService
             RedirectStandardError = true,
         };
         foreach (var arg in BuildLaunchArguments(
-            consoleDir, configPath, romPath, savePath, savestateDir, skySettingsPath, modsManifestPath, disableSkyHooks))
+            consoleDir,
+            configPath,
+            romPath,
+            savePath,
+            savestateDir,
+            skySettingsPath,
+            modsManifestPath,
+            disableSkyHooks,
+            prefs.RescueEndpoint,
+            prefs.RescueOfflineMode))
         {
             psi.ArgumentList.Add(arg);
         }
