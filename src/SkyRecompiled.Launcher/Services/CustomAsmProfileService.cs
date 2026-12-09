@@ -585,7 +585,7 @@ public static class CustomAsmProfileService
             if (!TryLoadProfile(invocationProfilePath, out var loaded, out _) ||
                 loaded == null ||
                 !loaded.IsRunnerAvailable ||
-                !IsTrustedRunnerPath(loaded.RunnerPath) ||
+                !IsTrustedRunnerPath(loaded.RunnerPath, baseDirOverride) ||
                 !loaded.ProfileId.Equals(expectedProfileId, StringComparison.OrdinalIgnoreCase) ||
                 !loaded.RomSha1.Equals(romInfo.Sha1, StringComparison.OrdinalIgnoreCase) ||
                 !loaded.Region.Equals(normalizedRegion, StringComparison.OrdinalIgnoreCase))
@@ -596,10 +596,22 @@ public static class CustomAsmProfileService
                     "Custom ASM build finished, but the resulting profile.json or runner binary could not be verified.");
             }
 
-            var resolvedLoaded = File.Exists(builtProfilePath)
-                ? loaded with { ProfileJsonPath = builtProfilePath }
-                : loaded;
-            return new CustomAsmBuildResult(true, resolvedLoaded, $"Built custom ASM profile '{resolvedLoaded.Name}'.");
+            if (!File.Exists(builtProfilePath) ||
+                !TryLoadProfile(builtProfilePath, out var persistentLoaded, out _) ||
+                persistentLoaded == null ||
+                !persistentLoaded.IsRunnerAvailable ||
+                !IsTrustedRunnerPath(persistentLoaded.RunnerPath, baseDirOverride) ||
+                !persistentLoaded.ProfileId.Equals(expectedProfileId, StringComparison.OrdinalIgnoreCase) ||
+                !persistentLoaded.RomSha1.Equals(romInfo.Sha1, StringComparison.OrdinalIgnoreCase) ||
+                !persistentLoaded.Region.Equals(normalizedRegion, StringComparison.OrdinalIgnoreCase))
+            {
+                return new CustomAsmBuildResult(
+                    false,
+                    null,
+                    "Custom ASM build finished, but the persistent registered profile.json could not be confirmed.");
+            }
+
+            return new CustomAsmBuildResult(true, persistentLoaded, $"Built custom ASM profile '{persistentLoaded.Name}'.");
         }
         finally
         {

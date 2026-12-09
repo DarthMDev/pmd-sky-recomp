@@ -1658,8 +1658,14 @@ def main() -> int:
     # Read ROM once so hashing, cache directory selection, and bank extraction use the same snapshot.
     rom_snapshot = args.rom.read_bytes()
     rom_sha1 = hashlib.sha1(rom_snapshot).hexdigest()
-    if args.expected_rom_sha1:
+    if args.expected_rom_sha1 is not None:
         expected_sha1 = args.expected_rom_sha1.strip().lower()
+        if len(expected_sha1) != 40 or any(c not in "0123456789abcdef" for c in expected_sha1):
+            print(
+                f"[prepare_rom] ERROR: --expected-rom-sha1 must be a 40-character hex SHA-1 digest, got {args.expected_rom_sha1!r}",
+                file=sys.stderr,
+            )
+            return 1
         if rom_sha1 != expected_sha1:
             print(
                 f"[prepare_rom] ERROR: ROM SHA-1 mismatch: expected {expected_sha1}, got {rom_sha1} ({args.rom})",
@@ -1783,8 +1789,8 @@ def main() -> int:
             print(f"[prepare_rom] SUCCESS: All {len(banks)} banks processed cleanly!")
             return 0
 
-        gen_dir.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=gen_dir.parent, prefix=f".{gen_dir.name}.") as staging_tmp:
+        resolved_gen.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=resolved_gen.parent, prefix=f".{resolved_gen.name}.") as staging_tmp:
             staging_dir = Path(staging_tmp)
             failures = 0
             results = {}

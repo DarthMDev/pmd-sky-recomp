@@ -220,8 +220,9 @@ def find_rom(rom_arg: str | None) -> Path:
 @contextmanager
 def lock_generation_dir(gen_dir: Path):
     """Acquire an exclusive OS lock matching prepare_rom.py while reading generated banks."""
-    gen_dir.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = gen_dir.parent / f".{gen_dir.name}.lock"
+    resolved_gen = gen_dir.resolve()
+    resolved_gen.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = resolved_gen.parent / f".{resolved_gen.name}.lock"
     with lock_path.open("a+b") as lock_file:
         if os.name == "nt":
             import msvcrt
@@ -439,6 +440,8 @@ def write_custom_profile_manifest(
             atomic_write_text(reg_path, encoded)
     if extra_profile_out is not None:
         resolved_extra = extra_profile_out.resolve()
+        if resolved_extra == bank_profile_path.resolve():
+            raise ValueError(f"--profile-out cannot target generated bank metadata file: {resolved_extra}")
         if resolved_extra != profile_json_path.resolve():
             atomic_write_text(resolved_extra, encoded)
         return resolved_extra
@@ -670,6 +673,15 @@ def main() -> None:
     parser.add_argument("--without-game-banks", action="store_true", help="Build in build/runner-fallback without a ROM or statically compiled game banks")
     parser.add_argument("--package", action="store_true", help="Package macOS SkyRecompiled.app bundle")
     args = parser.parse_args()
+    if args.expected_rom_sha1 is not None:
+        expected_sha1 = args.expected_rom_sha1.strip().lower()
+        if len(expected_sha1) != 40 or any(c not in "0123456789abcdef" for c in expected_sha1):
+            parser.error("--expected-rom-sha1 must be a 40-character hexadecimal SHA-1 digest")
+        args.expected_rom_sha1 = expected_sha1
+        if args.without_game_banks:
+            parser.error("--expected-rom-sha1 cannot be combined with --without-game-banks")
+        if args.skip_recompile and not args.allow_custom_rom and args.rom is None:
+            parser.error("--expected-rom-sha1 requires --rom (cannot be used with ROM-less --skip-recompile)")
     if args.allow_custom_rom and args.without_game_banks:
         parser.error("--allow-custom-rom cannot be combined with --without-game-banks")
     if args.allow_custom_rom and args.package:
@@ -705,7 +717,7 @@ def main() -> None:
     resolved_rom_path: Path | None = None
 
     if not args.without_game_banks:
-        if args.skip_recompile and not args.allow_custom_rom and args.rom is None and has_clean_banks_for_region(BUILD_DIR, args.region):
+        if args.skip_recompile and not args.allow_custom_rom and args.rom is None and args.expected_rom_sha1 is None and has_clean_banks_for_region(BUILD_DIR, args.region):
             log("Skipping ROM extraction (clean game banks already present).")
         else:
             resolved_rom_path = find_rom(args.rom)

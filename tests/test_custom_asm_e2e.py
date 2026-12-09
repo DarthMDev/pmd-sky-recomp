@@ -40,6 +40,7 @@ from tools.sky_mod_packer import _nds_crc16
 
 EXPLICIT_RUNNER_PATH: Optional[Path] = None
 EXPLICIT_RECOMPILER_PATH: Optional[Path] = None
+REQUIRE_E2E: bool = False
 
 
 def resolve_runner_path() -> Optional[Path]:
@@ -744,15 +745,15 @@ class TestCustomAsmProfilesE2E(unittest.TestCase):
             self.assertEqual(parse_regs(r1_mod.stderr), (0x4D350713, 0x11223344))
 
     def test_compiled_custom_bank_runner_registers_and_executes_v1(self) -> None:
-        is_ci = bool(os.environ.get("GITHUB_ACTIONS") or os.environ.get("CI"))
+        require_e2e = REQUIRE_E2E or os.environ.get("SKY_REQUIRE_E2E") == "1"
         recompiler = resolve_recompiler_path()
         if recompiler is None or not recompiler.is_file():
-            if is_ci or EXPLICIT_RECOMPILER_PATH is not None:
+            if require_e2e or EXPLICIT_RECOMPILER_PATH is not None:
                 self.fail("nds_recompile binary not built or missing")
             raise unittest.SkipTest("nds_recompile binary not built yet")
         if not (REPO_ROOT / "build" / "generated_bios" / "arm9_bios.c").is_file():
-            if is_ci:
-                self.fail("FreeBIOS generated sources not present in CI")
+            if require_e2e:
+                self.fail("FreeBIOS generated sources not present")
             raise unittest.SkipTest("FreeBIOS generated sources not present")
         sdl3_sdk: Optional[Path] = None
         env_sdk = os.environ.get("SKY_SDL3_SDK")
@@ -761,8 +762,8 @@ class TestCustomAsmProfilesE2E(unittest.TestCase):
             self.assertTrue(sdk_path.is_dir(), f"SKY_SDL3_SDK directory does not exist: {sdk_path}")
             sdl3_sdk = sdk_path
         elif sys.platform == "win32":
-            if is_ci:
-                self.fail("SKY_SDL3_SDK must be set on Windows CI")
+            if require_e2e:
+                self.fail("SKY_SDL3_SDK must be set on Windows")
             raise unittest.SkipTest("SKY_SDL3_SDK not set on Windows")
 
         rom_v1 = build_custom_asm_synthetic_rom(0x11223344, 0x20)
@@ -839,9 +840,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--runner", type=Path, default=None)
     parser.add_argument("--recompiler", type=Path, default=None)
+    parser.add_argument("--require-e2e", action="store_true")
     known, remaining = parser.parse_known_args()
     if known.runner is not None:
         EXPLICIT_RUNNER_PATH = known.runner
     if known.recompiler is not None:
         EXPLICIT_RECOMPILER_PATH = known.recompiler
+    if known.require_e2e:
+        REQUIRE_E2E = True
     unittest.main(argv=[sys.argv[0], *remaining])
