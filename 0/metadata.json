@@ -1,0 +1,37 @@
+{
+  "cli_version": "0.12.2",
+  "checkpoint_id": "01M9CDQZTT22VYCCPT3Q6TX4R1",
+  "session_id": "00f570f3-83e9-4226-97c5-cb3add0f3f4c",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-09T03:32:22.869955Z",
+  "branch": "feat/milestone4-custom-asm-profiles",
+  "checkpoints_count": 2,
+  "save_step_count": 3,
+  "files_touched": [
+    ".github/workflows/ci.yml",
+    "scripts/build.py",
+    "src/SkyRecompiled.Launcher/Services/CustomAsmProfileService.cs",
+    "tests/test_custom_asm_e2e.py",
+    "translator/prepare_rom.py"
+  ],
+  "agent": "Antigravity",
+  "model": "gemini-pro-orchestrator-g1-pro",
+  "turn_id": "9b43492370da",
+  "redaction": {
+    "replacements": 41,
+    "layers": {
+      "betterleaks": 19,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 13,
+      "credentialed_uri": 0,
+      "entropy": 9,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 30
+  }
+}
