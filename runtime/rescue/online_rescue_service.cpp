@@ -446,7 +446,8 @@ void OnlineRescueService::PersistStateOrMarkPendingLocked() {
     state_save_pending_ = !SaveStateLocked();
 }
 
-void OnlineRescueService::NoteJobTransportFailureLocked(const HttpJob& job) {
+void OnlineRescueService::NoteJobTransportFailureLocked(const HttpJob& job, uint64_t now_ms) {
+    const uint64_t retry_at = std::max(next_poll_ms_, now_ms + kBasePollIntervalMs);
     switch (job.kind) {
         case JobKind::PostSos:
             if (outgoing_sos_ && outgoing_sos_->mail_id_hex == job.target_mail_id_hex) {
@@ -464,6 +465,16 @@ void OnlineRescueService::NoteJobTransportFailureLocked(const HttpJob& job) {
         case JobKind::SendThankYou:
             if (outgoing_sos_ && outgoing_sos_->rescue_uuid == job.target_uuid) {
                 outgoing_sos_->next_ty_retry_ms = next_poll_ms_;
+            }
+            break;
+        case JobKind::UnclaimEntry:
+            for (auto& u : pending_unclaims_) {
+                if (u.rescue_uuid == job.target_uuid &&
+                    (u.endpoint.empty() || u.endpoint == job.origin_endpoint) &&
+                    (job.payload_claim_token.empty() || u.claim_token == job.payload_claim_token)) {
+                    u.next_retry_ms = retry_at;
+                    break;
+                }
             }
             break;
         default:
@@ -650,7 +661,7 @@ void OnlineRescueService::HandleCompletedJob(const CompletedJob& completed,
 
     if (!resp.error.empty() || resp.status_code == 0) {
         NoteNetworkFailure(now_ms);
-        NoteJobTransportFailureLocked(job);
+        NoteJobTransportFailureLocked(job, now_ms);
         if (job.kind == JobKind::PollOwnSos && !job.force_apply_aok) {
             return;
         }
@@ -662,9 +673,9 @@ void OnlineRescueService::HandleCompletedJob(const CompletedJob& completed,
 
     JsonObject obj;
     if (!ParseJsonObject(resp.body, obj)) {
-        if (resp.status_code >= 500) {
+        if (resp.status_code >= 500 || job.kind == JobKind::UnclaimEntry) {
             NoteNetworkFailure(now_ms);
-            NoteJobTransportFailureLocked(job);
+            NoteJobTransportFailureLocked(job, now_ms);
         }
         if (job.kind == JobKind::PollOwnSos && !job.force_apply_aok) {
             return;
@@ -680,7 +691,7 @@ void OnlineRescueService::HandleCompletedJob(const CompletedJob& completed,
         ResetNetworkBackoff();
     } else if (resp.status_code >= 500) {
         NoteNetworkFailure(now_ms);
-        NoteJobTransportFailureLocked(job);
+        NoteJobTransportFailureLocked(job, now_ms);
     }
 
     const std::string server_err = GetString(obj, "error");
@@ -816,6 +827,7 @@ void OnlineRescueService::HandleCompletedJob(const CompletedJob& completed,
                         unclaim_job.kind = JobKind::UnclaimEntry;
                         unclaim_job.origin_endpoint = job.origin_endpoint;
                         unclaim_job.target_uuid = job.target_uuid;
+                        unclaim_job.payload_claim_token = claim_tok;
                         unclaim_job.request.method = "POST";
                         unclaim_job.request.url =
                             job.origin_endpoint + "/v1/rescues/" + job.target_uuid + "/unclaim";
@@ -874,16 +886,21 @@ void OnlineRescueService::HandleCompletedJob(const CompletedJob& completed,
         }
 
         case JobKind::UnclaimEntry: {
-            if (resp.status_code == 200 || resp.status_code == 404 || resp.status_code == 409) {
+            if (resp.status_code == 200 || resp.status_code == 403 ||
+                resp.status_code == 404 || resp.status_code == 409) {
                 pending_unclaims_.erase(
                     std::remove_if(pending_unclaims_.begin(),
                                    pending_unclaims_.end(),
                                    [&](const PendingUnclaim& u) {
                                        return u.rescue_uuid == job.target_uuid &&
-                                              (u.endpoint.empty() || u.endpoint == job.origin_endpoint);
+                                              (u.endpoint.empty() || u.endpoint == job.origin_endpoint) &&
+                                              (job.payload_claim_token.empty() ||
+                                               u.claim_token == job.payload_claim_token);
                                    }),
                     pending_unclaims_.end());
                 PersistStateOrMarkPendingLocked();
+            } else {
+                NoteJobTransportFailureLocked(job, now_ms);
             }
             return;
         }
@@ -1208,15 +1225,17 @@ void OnlineRescueService::ReconcileMailbox(uint8_t* main_ram,
         }
     }
 
-    // Retry any pending unclaim releases for the active endpoint
+    // Retry any due pending unclaim releases for the active endpoint
     if (online_enabled_ && unclaiming_uuid_.empty() && !pending_unclaims_.empty()) {
         for (const auto& u : pending_unclaims_) {
-            if (u.endpoint == endpoint_ && !u.rescue_uuid.empty() && !u.claim_token.empty()) {
+            if (u.endpoint == endpoint_ && !u.rescue_uuid.empty() &&
+                !u.claim_token.empty() && now_ms >= u.next_retry_ms) {
                 unclaiming_uuid_ = u.rescue_uuid;
                 HttpJob unclaim_job;
                 unclaim_job.kind = JobKind::UnclaimEntry;
                 unclaim_job.origin_endpoint = u.endpoint;
                 unclaim_job.target_uuid = u.rescue_uuid;
+                unclaim_job.payload_claim_token = u.claim_token;
                 unclaim_job.request.method = "POST";
                 unclaim_job.request.url = u.endpoint + "/v1/rescues/" + u.rescue_uuid + "/unclaim";
                 unclaim_job.request.body = "{\"claim_token\":" + EscapeJsonString(u.claim_token) + "}";

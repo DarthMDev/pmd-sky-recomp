@@ -114,17 +114,31 @@ export function backfillLegacyRescueIds(execSql, { batchSize = 100 } = {}) {
   // Pass 1: Backfill rows marked with rescue_id < 0 in bounded batches ordered by id.
   while (true) {
     const res = execSql(
-      `SELECT id, sos_password FROM rescues WHERE rescue_id < 0 ORDER BY id LIMIT ${batchSize};`
+      `SELECT id, status, sos_password FROM rescues WHERE rescue_id < 0 ORDER BY id LIMIT ${batchSize};`
     );
     const batch = res?.[0]?.results ?? [];
     if (batch.length === 0) break;
 
     for (const row of batch) {
       const ident = decodeSosIdentity(row.sos_password);
+      const safeRowId = escapeSqlString(row.id);
       if (!ident) {
+        if (row.status === "completed" || row.status === "expired") {
+          execSql(
+            `UPDATE rescues SET rescue_id = 0 WHERE id = '${safeRowId}' AND rescue_id < 0;`
+          );
+          updatedCount++;
+          continue;
+        }
+        if (row.status === "open" || row.status === "claimed") {
+          execSql(
+            `UPDATE rescues SET rescue_id = 0, status = 'expired', claim_token = NULL, claim_expires_at = NULL, rescuer_team_name = NULL WHERE id = '${safeRowId}' AND rescue_id < 0 AND status IN ('open', 'claimed');`
+          );
+          updatedCount++;
+          continue;
+        }
         throw new Error(`Cannot backfill rescue_id for row ${row.id}: invalid SOS password`);
       }
-      const safeRowId = escapeSqlString(row.id);
       execSql(
         `UPDATE rescues SET rescue_id = ${ident.rescueIdLo32}, mail_id_hex = '${ident.mailIdHex}', revives_left = ${ident.revivesLeft} WHERE id = '${safeRowId}' AND rescue_id < 0;`
       );
@@ -152,7 +166,7 @@ export function backfillLegacyRescueIds(execSql, { batchSize = 100 } = {}) {
         if (row.status === "open" || row.status === "claimed") {
           const safeRowId = escapeSqlString(row.id);
           execSql(
-            `UPDATE rescues SET status = 'expired', claim_token = NULL, claim_expires_at = NULL, rescuer_team_name = NULL WHERE id = '${safeRowId}';`
+            `UPDATE rescues SET status = 'expired', claim_token = NULL, claim_expires_at = NULL, rescuer_team_name = NULL WHERE id = '${safeRowId}' AND status IN ('open', 'claimed');`
           );
           updatedCount++;
           continue;

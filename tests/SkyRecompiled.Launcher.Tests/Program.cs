@@ -347,6 +347,18 @@ internal static class Program
                 File.SetUnixFileMode(unreadablePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             }
         }
+
+        // Ordinary SaveAtomic preserves existing [rescue] section; preserveRescueSection=false drops it
+        var rescueTomlPath = Path.Combine(tmp.Path, "sky_with_rescue.toml");
+        File.WriteAllText(rescueTomlPath, "[graphics]\naspect_ratio = 0\n\n[rescue]\nonline_enabled = false\nendpoint = \"https://custom.example\"\n");
+        SkySettingsService.SaveAtomic(new SkyRuntimeSettings { AspectRatio = 2 }, rescueTomlPath);
+        var preservedText = File.ReadAllText(rescueTomlPath);
+        Assert(preservedText.Contains("[rescue]", StringComparison.Ordinal) &&
+               preservedText.Contains("https://custom.example", StringComparison.Ordinal),
+            "SaveAtomic preserves existing [rescue] section");
+        SkySettingsService.SaveAtomic(new SkyRuntimeSettings { AspectRatio = 2 }, rescueTomlPath, preserveRescueSection: false);
+        Assert(!File.ReadAllText(rescueTomlPath).Contains("[rescue]", StringComparison.Ordinal),
+            "SaveAtomic drops [rescue] when preserveRescueSection is false");
     }
 
     private static void TestModManagerService()

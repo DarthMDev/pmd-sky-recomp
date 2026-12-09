@@ -90,6 +90,7 @@ struct PendingUnclaim {
     std::string rescue_uuid;
     std::string claim_token;
     std::string endpoint;
+    uint64_t next_retry_ms = 0;
 };
 
 struct RescueUiSnapshot {
@@ -210,6 +211,7 @@ private:
         std::string target_uuid;
         std::string target_mail_id_hex;
         std::string payload_password;
+        std::string payload_claim_token;
         std::string team_name;
         size_t target_page = 0;
         bool is_page_clamp_retry = false;
@@ -227,7 +229,7 @@ private:
     void EnqueueJob(HttpJob job);
     void EnqueueBoardFetchLocked(size_t target_page, bool is_clamp_retry = false);
     void ClearPendingOnlineJobsLocked();
-    void NoteJobTransportFailureLocked(const HttpJob& job);
+    void NoteJobTransportFailureLocked(const HttpJob& job, uint64_t now_ms);
     std::string GenerateClientToken();
     void PersistStateOrMarkPendingLocked();
     void HandleCompletedJob(const CompletedJob& completed,
