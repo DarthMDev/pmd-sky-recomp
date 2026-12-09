@@ -237,7 +237,7 @@ private:
                             size_t main_ram_size,
                             pmdsky::Region region,
                             uint64_t now_ms);
-    void ReconcileMailbox(uint8_t* main_ram,
+    bool ReconcileMailbox(uint8_t* main_ram,
                           size_t main_ram_size,
                           pmdsky::Region region,
                           uint64_t now_ms);

@@ -1055,19 +1055,19 @@ void OnlineRescueService::HandleCompletedJob(const CompletedJob& completed,
     }
 }
 
-void OnlineRescueService::ReconcileMailbox(uint8_t* main_ram,
+bool OnlineRescueService::ReconcileMailbox(uint8_t* main_ram,
                                            size_t main_ram_size,
                                            pmdsky::Region region,
                                            uint64_t now_ms) {
     GuestMemoryView mem(main_ram, main_ram_size);
     const bool due_for_scan =
         force_next_scan_ || (now_ms >= last_scan_ms_ + kScanIntervalMs);
-    if (!due_for_scan) return;
+    if (!due_for_scan) return false;
 
     last_scan_ms_ = now_ms;
     force_next_scan_ = false;
     last_mailbox_ = ScanMailbox(mem, region);
-    if (!last_mailbox_.valid) return;
+    if (!last_mailbox_.valid) return true;
 
     bool state_dirty = false;
 
@@ -1248,6 +1248,7 @@ void OnlineRescueService::ReconcileMailbox(uint8_t* main_ram,
     if (state_dirty || state_save_pending_) {
         PersistStateOrMarkPendingLocked();
     }
+    return true;
 }
 
 void OnlineRescueService::Tick(uint8_t* main_ram,
@@ -1255,6 +1256,7 @@ void OnlineRescueService::Tick(uint8_t* main_ram,
                                pmdsky::Region region,
                                uint64_t now_ms) {
     std::lock_guard<std::mutex> lock(mu_);
+    bool changed = !completed_queue_.empty();
     while (!completed_queue_.empty()) {
         CompletedJob done = std::move(completed_queue_.front());
         completed_queue_.pop_front();
@@ -1262,9 +1264,13 @@ void OnlineRescueService::Tick(uint8_t* main_ram,
     }
 
     if (main_ram && main_ram_size >= layout::kMainRamSize) {
-        ReconcileMailbox(main_ram, main_ram_size, region, now_ms);
+        if (ReconcileMailbox(main_ram, main_ram_size, region, now_ms)) {
+            changed = true;
+        }
     }
-    RebuildSnapshotLocked();
+    if (changed) {
+        RebuildSnapshotLocked();
+    }
 }
 
 void OnlineRescueService::EnqueueBoardFetchLocked(size_t target_page, bool is_clamp_retry) {
@@ -1638,20 +1644,32 @@ bool OnlineRescueService::ImportManualPassword(uint8_t* main_ram,
 }
 
 void OnlineRescueService::RebuildSnapshotLocked() {
-    RescueUiSnapshot s;
+    RescueUiSnapshot& s = snapshot_;
     s.online_enabled = online_enabled_;
     s.auto_sync = auto_sync_;
     s.outside_dungeon = last_mailbox_.outside_dungeon;
     s.ram_ready = last_mailbox_.valid;
     s.busy = in_flight_ || !job_queue_.empty();
-    s.endpoint = endpoint_;
-    s.player_team_name = last_mailbox_.player_team_name.empty()
-                             ? std::string("Explorer")
-                             : last_mailbox_.player_team_name;
-    s.status_line = state_save_pending_
-                        ? (status_line_ + " (warning: state not yet saved)")
-                        : status_line_;
-    s.board = board_;
+    s.endpoint.assign(endpoint_);
+    if (last_mailbox_.player_team_name.empty()) {
+        s.player_team_name.assign("Explorer");
+    } else {
+        s.player_team_name.assign(last_mailbox_.player_team_name);
+    }
+    s.status_line.assign(status_line_);
+    if (state_save_pending_) {
+        s.status_line.append(" (warning: state not yet saved)");
+    }
+    s.board.resize(board_.size());
+    for (size_t i = 0; i < board_.size(); ++i) {
+        s.board[i].rescue_uuid.assign(board_[i].rescue_uuid);
+        s.board[i].mail_id_hex.assign(board_[i].mail_id_hex);
+        s.board[i].dungeon_id = board_[i].dungeon_id;
+        s.board[i].floor = board_[i].floor;
+        s.board[i].team_name.assign(board_[i].team_name);
+        s.board[i].revives_left = board_[i].revives_left;
+        s.board[i].status.assign(board_[i].status);
+    }
     s.board_page = board_page_;
     s.board_total_pages = board_total_pages_;
     s.board_total_open = board_total_open_;
@@ -1661,25 +1679,31 @@ void OnlineRescueService::RebuildSnapshotLocked() {
 
     if (last_mailbox_.own_sos.has_value()) {
         const auto& sm = *last_mailbox_.own_sos;
-        std::string sum = DungeonDisplayName(sm.mail.dungeon_id) + " B" +
-                          std::to_string(sm.mail.floor) + "F";
+        s.own_sos_summary.assign(DungeonDisplayName(sm.mail.dungeon_id));
+        s.own_sos_summary.append(" B");
+        s.own_sos_summary.append(std::to_string(sm.mail.floor));
+        s.own_sos_summary.append("F");
         if (outgoing_sos_ && outgoing_sos_->mail_id_hex == MailIdToHex(sm.mail.mail_id)) {
-            sum += " [" + outgoing_sos_->status + "]";
+            s.own_sos_summary.append(" [");
+            s.own_sos_summary.append(outgoing_sos_->status);
+            s.own_sos_summary.push_back(']');
             if (!outgoing_sos_->rescuer_team_name.empty()) {
-                sum += " by " + outgoing_sos_->rescuer_team_name;
+                s.own_sos_summary.append(" by ");
+                s.own_sos_summary.append(outgoing_sos_->rescuer_team_name);
             }
         }
-        s.own_sos_summary = std::move(sum);
         s.active_password = FormatPassword(sm.password);
     } else if (!last_mailbox_.completed_aok.empty()) {
         s.active_password = FormatPassword(last_mailbox_.completed_aok.front().password);
-        s.own_sos_summary = "Completed A-OK ready (" +
-                            std::to_string(last_mailbox_.completed_aok.size()) + ")";
+        s.own_sos_summary.assign("Completed A-OK ready (");
+        s.own_sos_summary.append(std::to_string(last_mailbox_.completed_aok.size()));
+        s.own_sos_summary.push_back(')');
     } else if (last_mailbox_.own_thank_you.has_value()) {
         s.active_password = FormatPassword(last_mailbox_.own_thank_you->password);
-        s.own_sos_summary = "Thank-You Mail ready to send";
+        s.own_sos_summary.assign("Thank-You Mail ready to send");
     } else {
-        s.own_sos_summary = "No active SOS request";
+        s.own_sos_summary.assign("No active SOS request");
+        s.active_password.clear();
     }
 
     s.can_post_own_sos =
@@ -1714,8 +1738,6 @@ void OnlineRescueService::RebuildSnapshotLocked() {
             if (s.can_upload_aok) break;
         }
     }
-
-    snapshot_ = std::move(s);
 }
 
 bool OnlineRescueService::SaveStateLocked() const {

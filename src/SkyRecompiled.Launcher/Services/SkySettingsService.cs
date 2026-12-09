@@ -250,7 +250,7 @@ public static class SkySettingsService
         foreach (var rawLine in tomlText.Split('\n'))
         {
             var line = rawLine.TrimEnd('\r');
-            var trimmed = line.Trim();
+            var trimmed = StripTomlComment(line).Trim();
             if (trimmed.StartsWith('['))
             {
                 if (trimmed == "[rescue]")
