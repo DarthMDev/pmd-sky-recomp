@@ -1,0 +1,35 @@
+{
+  "cli_version": "0.12.2",
+  "checkpoint_id": "01M9DDQJ8973CG2VXV1T2DW8J3",
+  "strategy": "manual-commit",
+  "branch": "feat/milestone4-online-rescue",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "runtime/rescue/online_rescue_service.cpp",
+    "runtime/rescue/online_rescue_service.hpp",
+    "src/SkyRecompiled.Launcher/Services/SkySettingsService.cs",
+    "tests/SkyRecompiled.Launcher.Tests/Program.cs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 261,
+    "layers": {
+      "betterleaks": 115,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 71,
+      "credentialed_uri": 4,
+      "entropy": 71,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
