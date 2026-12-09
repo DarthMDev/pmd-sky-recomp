@@ -992,25 +992,25 @@ int SkySettingsOverlay::CallbackIsEnabled(
     const int board_idx = RescueBoardSlotForKey(key);
     if (board_idx >= 0) {
         if (!self->bindings_.rescue_service) return 0;
-        const auto snap = self->bindings_.rescue_service->GetSnapshot();
-        return (snap.online_enabled && static_cast<size_t>(board_idx) < snap.board.size()) ? 1 : 0;
+        const auto flags = self->bindings_.rescue_service->GetBoardControlFlags();
+        return (flags.online_enabled && static_cast<size_t>(board_idx) < flags.board_count) ? 1 : 0;
     }
     if (key == kKeyRescueBoardRefresh) {
         return (self->bindings_.rescue_service && self->state_.rescue_online_enabled) ? 1 : 0;
     }
     if (key == kKeyRescueBoardPrev) {
         if (!self->bindings_.rescue_service) return 0;
-        const auto snap = self->bindings_.rescue_service->GetSnapshot();
-        return (snap.online_enabled && snap.board_has_prev && !snap.busy) ? 1 : 0;
+        const auto flags = self->bindings_.rescue_service->GetBoardControlFlags();
+        return (flags.online_enabled && flags.has_prev && !flags.busy) ? 1 : 0;
     }
     if (key == kKeyRescueBoardNext) {
         if (!self->bindings_.rescue_service) return 0;
-        const auto snap = self->bindings_.rescue_service->GetSnapshot();
-        return (snap.online_enabled && snap.board_has_next && !snap.busy) ? 1 : 0;
+        const auto flags = self->bindings_.rescue_service->GetBoardControlFlags();
+        return (flags.online_enabled && flags.has_next && !flags.busy) ? 1 : 0;
     }
     if (key == kKeyRescueCopyPassword) {
         if (!self->bindings_.rescue_service) return 0;
-        return self->bindings_.rescue_service->GetSnapshot().active_password.empty() ? 0 : 1;
+        return self->bindings_.rescue_service->GetBoardControlFlags().has_active_password ? 1 : 0;
     }
     return 1;
 }
@@ -1345,9 +1345,19 @@ void SkySettingsOverlay::OpenOnlineRescueSection() noexcept {
 }
 
 void SkySettingsOverlay::RefreshRescueUi() noexcept {
-    const rescue::RescueUiSnapshot snap = bindings_.rescue_service
-        ? bindings_.rescue_service->GetSnapshot()
-        : rescue::RescueUiSnapshot{};
+    if (bindings_.rescue_service) {
+        bindings_.rescue_service->CopySnapshot(cached_rescue_snapshot_);
+    } else {
+        cached_rescue_snapshot_.online_enabled = state_.rescue_online_enabled;
+        cached_rescue_snapshot_.board.clear();
+        cached_rescue_snapshot_.board_page = 0;
+        cached_rescue_snapshot_.board_total_pages = 1;
+        cached_rescue_snapshot_.board_total_open = 0;
+        cached_rescue_snapshot_.can_post_own_sos = false;
+        cached_rescue_snapshot_.own_sos_summary.assign("No active SOS request");
+        cached_rescue_snapshot_.status_line.assign("Ready");
+    }
+    const rescue::RescueUiSnapshot& snap = cached_rescue_snapshot_;
 
     if (snap.can_post_own_sos) {
         std::snprintf(rescue_status_label_.data(), rescue_status_label_.size(),

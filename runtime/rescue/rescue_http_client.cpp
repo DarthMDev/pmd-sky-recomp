@@ -92,6 +92,11 @@ bool NormalizeRescueEndpoint(std::string_view raw_url,
            (std::isspace(static_cast<unsigned char>(raw_url.back())) || raw_url.back() == '/')) {
         raw_url.remove_suffix(1);
     }
+    if (raw_url.find('?') != std::string_view::npos ||
+        raw_url.find('#') != std::string_view::npos) {
+        if (error_out) *error_out = "Rescue endpoint base URL cannot contain '?' or '#'";
+        return false;
+    }
     if (!IsAllowedRescueUrl(raw_url, error_out)) return false;
     out_normalized.assign(raw_url);
     return true;
@@ -198,6 +203,12 @@ HttpResponse PerformHttpRequest(const HttpRequest& request) {
         return static_cast<DWORD>(std::max<long long>(1, ms));
     };
 
+    DWORD send_rem = remaining_ms();
+    DWORD conn_rem = std::min<DWORD>(send_rem, static_cast<DWORD>(kHttpConnectTimeoutSeconds * 1000));
+    WinHttpSetOption(hreq, WINHTTP_OPTION_CONNECT_TIMEOUT, &conn_rem, sizeof(conn_rem));
+    WinHttpSetOption(hreq, WINHTTP_OPTION_SEND_TIMEOUT, &send_rem, sizeof(send_rem));
+    WinHttpSetOption(hreq, WINHTTP_OPTION_RECEIVE_TIMEOUT, &send_rem, sizeof(send_rem));
+
     const BOOL sent = WinHttpSendRequest(
         hreq,
         headers.c_str(),
@@ -206,7 +217,16 @@ HttpResponse PerformHttpRequest(const HttpRequest& request) {
         static_cast<DWORD>(request.body.size()),
         static_cast<DWORD>(request.body.size()),
         0);
-    if (!sent || !WinHttpReceiveResponse(hreq, nullptr)) {
+    DWORD recv_rem = remaining_ms();
+    if (!sent || recv_rem == 0) {
+        WinHttpCloseHandle(hreq);
+        WinHttpCloseHandle(connect);
+        WinHttpCloseHandle(session);
+        resp.error = recv_rem == 0 ? "HTTP request timed out" : "HTTP send failed";
+        return resp;
+    }
+    WinHttpSetOption(hreq, WINHTTP_OPTION_RECEIVE_TIMEOUT, &recv_rem, sizeof(recv_rem));
+    if (!WinHttpReceiveResponse(hreq, nullptr)) {
         WinHttpCloseHandle(hreq);
         WinHttpCloseHandle(connect);
         WinHttpCloseHandle(session);
@@ -233,7 +253,11 @@ HttpResponse PerformHttpRequest(const HttpRequest& request) {
             break;
         }
         WinHttpSetOption(hreq, WINHTTP_OPTION_RECEIVE_TIMEOUT, &rem, sizeof(rem));
-        if (!WinHttpQueryDataAvailable(hreq, &avail) || avail == 0) {
+        if (!WinHttpQueryDataAvailable(hreq, &avail)) {
+            resp.error = "WinHttpQueryDataAvailable failed";
+            break;
+        }
+        if (avail == 0) {
             break;
         }
         if (resp.body.size() + avail > kMaxHttpResponseBytes) {

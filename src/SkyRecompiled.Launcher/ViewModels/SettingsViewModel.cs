@@ -63,6 +63,13 @@ public sealed partial class SettingsViewModel : ViewModelBase
 
     [ObservableProperty]
     private string _rescueEndpoint = LauncherPreferences.DefaultRescueEndpoint;
+    private bool _hasExplicitRescueEndpoint;
+
+    partial void OnRescueEndpointChanged(string value)
+    {
+        if (LauncherPreferences.NormalizeEndpoint(value) != LauncherPreferences.DefaultRescueEndpoint)
+            _hasExplicitRescueEndpoint = true;
+    }
 
     [ObservableProperty]
     private bool _rescueOfflineMode = false;
@@ -97,6 +104,8 @@ public sealed partial class SettingsViewModel : ViewModelBase
     public LauncherPreferences BuildPreferences() => new()
     {
         RescueEndpoint = LauncherPreferences.NormalizeEndpoint(RescueEndpoint),
+        HasExplicitRescueEndpoint = _hasExplicitRescueEndpoint ||
+                                    LauncherPreferences.NormalizeEndpoint(RescueEndpoint) != LauncherPreferences.DefaultRescueEndpoint,
         RescueOfflineMode = RescueOfflineMode,
     };
 
@@ -120,6 +129,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         bool prefsOk = RomPreparationService.TryLoadPreferences(out var prefs, out var prefsErr, _launcherSettingsPath);
         _prefsLoadFailed = !prefsOk;
         RescueEndpoint = prefs.RescueEndpoint;
+        _hasExplicitRescueEndpoint = prefs.HasExplicitRescueEndpoint;
         RescueOfflineMode = prefs.RescueOfflineMode;
 
         SaveSettingsCommand.NotifyCanExecuteChanged();
@@ -161,11 +171,15 @@ public sealed partial class SettingsViewModel : ViewModelBase
             {
                 mergedPrefs = new Dictionary<string, string>(StringComparer.Ordinal);
             }
-            mergedPrefs["rescue_endpoint"] = prefs.RescueEndpoint;
+            if (prefs.HasExplicitRescueEndpoint)
+                mergedPrefs["rescue_endpoint"] = prefs.RescueEndpoint;
+            else
+                mergedPrefs.Remove("rescue_endpoint");
             mergedPrefs["rescue_offline"] = prefs.RescueOfflineMode ? "true" : "false";
             RomPreparationService.SaveSettingsAtomic(mergedPrefs, _launcherSettingsPath);
             _controllerBindings = rt.ControllerBindings;
             RescueEndpoint = prefs.RescueEndpoint;
+            _hasExplicitRescueEndpoint = prefs.HasExplicitRescueEndpoint;
             _skyLoadFailed = false;
             _prefsLoadFailed = false;
             SaveSettingsCommand.NotifyCanExecuteChanged();
@@ -197,6 +211,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         _keyboardBindings = defaults.KeyboardBindings;
 
         RescueEndpoint = LauncherPreferences.DefaultRescueEndpoint;
+        _hasExplicitRescueEndpoint = false;
         RescueOfflineMode = false;
 
         if (SaveSettingsCore(resetUnreadable: true))

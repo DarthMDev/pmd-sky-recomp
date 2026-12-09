@@ -177,9 +177,12 @@ public class RomPreparationService
     {
         var values = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["rescue_endpoint"] = LauncherPreferences.NormalizeEndpoint(prefs.RescueEndpoint),
             ["rescue_offline"] = prefs.RescueOfflineMode ? "true" : "false",
         };
+        if (prefs.HasExplicitRescueEndpoint)
+        {
+            values["rescue_endpoint"] = LauncherPreferences.NormalizeEndpoint(prefs.RescueEndpoint);
+        }
         if (mergeWithExisting)
             UpdateSettings(values, settingsFile);
         else

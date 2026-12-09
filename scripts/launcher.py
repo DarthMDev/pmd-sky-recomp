@@ -683,12 +683,13 @@ def main() -> None:
         disable_sky_hooks = False
 
     sky_settings_file = user_dir / "sky_settings.toml"
+    cli_rescue_endpoint = (args.rescue_endpoint or "").strip() or None
     if disable_sky_hooks:
-        rescue_endpoint = args.rescue_endpoint
+        rescue_endpoint = cli_rescue_endpoint
         rescue_offline = bool(args.rescue_offline)
     else:
         launcher_settings = load_settings(settings_file)
-        rescue_endpoint = args.rescue_endpoint or launcher_settings.get("rescue_endpoint")
+        rescue_endpoint = cli_rescue_endpoint or launcher_settings.get("rescue_endpoint")
         rescue_offline = bool(args.rescue_offline) or (
             str(launcher_settings.get("rescue_offline", "")).strip().lower() in ("true", "1")
         )

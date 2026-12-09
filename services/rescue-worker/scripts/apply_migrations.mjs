@@ -149,6 +149,14 @@ export function backfillLegacyRescueIds(execSql, { batchSize = 100 } = {}) {
         if (row.status === "completed" || row.status === "expired") {
           continue;
         }
+        if (row.status === "open" || row.status === "claimed") {
+          const safeRowId = escapeSqlString(row.id);
+          execSql(
+            `UPDATE rescues SET status = 'expired', claim_token = NULL, claim_expires_at = NULL, rescuer_team_name = NULL WHERE id = '${safeRowId}';`
+          );
+          updatedCount++;
+          continue;
+        }
         throw new Error(`Cannot backfill mail_id_hex for row ${row.id}: invalid SOS password`);
       }
       if (row.mail_id_hex !== ident.mailIdHex || row.rescue_id !== ident.rescueIdLo32) {

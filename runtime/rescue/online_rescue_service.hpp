@@ -77,6 +77,21 @@ struct ToastNotice {
     std::string body;
 };
 
+struct BoardControlFlags {
+    bool online_enabled = false;
+    bool busy = false;
+    bool has_prev = false;
+    bool has_next = false;
+    size_t board_count = 0;
+    bool has_active_password = false;
+};
+
+struct PendingUnclaim {
+    std::string rescue_uuid;
+    std::string claim_token;
+    std::string endpoint;
+};
+
 struct RescueUiSnapshot {
     bool online_enabled = true;
     bool auto_sync = true;
@@ -169,6 +184,12 @@ public:
     /// Returns a thread-safe UI snapshot for the in-game overlay.
     [[nodiscard]] RescueUiSnapshot GetSnapshot() const;
 
+    /// Copies the UI snapshot into `out`, reusing `out`'s existing heap capacity.
+    void CopySnapshot(RescueUiSnapshot& out) const;
+
+    /// Allocation-free read of board button/slot enablement flags for per-frame UI rendering.
+    [[nodiscard]] BoardControlFlags GetBoardControlFlags() const noexcept;
+
 private:
     enum class JobKind {
         RefreshBoard,
@@ -185,6 +206,7 @@ private:
     struct HttpJob {
         JobKind kind = JobKind::RefreshBoard;
         HttpRequest request;
+        std::string origin_endpoint;
         std::string target_uuid;
         std::string target_mail_id_hex;
         std::string payload_password;
@@ -192,6 +214,7 @@ private:
         size_t target_page = 0;
         bool is_page_clamp_retry = false;
         uint64_t endpoint_epoch = 1;
+        uint64_t read_epoch = 1;
         bool force_apply_aok = false;
     };
 
@@ -204,6 +227,7 @@ private:
     void EnqueueJob(HttpJob job);
     void EnqueueBoardFetchLocked(size_t target_page, bool is_clamp_retry = false);
     void ClearPendingOnlineJobsLocked();
+    void NoteJobTransportFailureLocked(const HttpJob& job);
     std::string GenerateClientToken();
     void PersistStateOrMarkPendingLocked();
     void HandleCompletedJob(const CompletedJob& completed,
@@ -233,6 +257,7 @@ private:
 
     std::string endpoint_ = kDefaultRescueEndpoint;
     uint64_t endpoint_epoch_ = 1;
+    uint64_t read_epoch_ = 1;
     bool online_enabled_ = true;
     bool auto_sync_ = true;
     std::filesystem::path state_path_;
@@ -243,6 +268,8 @@ private:
     MailboxSnapshot last_mailbox_{};
     std::optional<OutgoingSosRecord> outgoing_sos_;
     std::vector<ClaimRecord> claims_;
+    std::vector<PendingUnclaim> pending_unclaims_;
+    std::string unclaiming_uuid_;
     std::vector<BoardListing> board_;
     size_t board_page_ = 0;
     size_t board_total_pages_ = 1;

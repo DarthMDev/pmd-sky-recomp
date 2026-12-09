@@ -329,6 +329,7 @@ export default {
           client_species?: number;
           sos_password?: string;
           friend_code?: string;
+          owner_token?: string;
         }>(request);
         if (!bodyRes.ok) {
           return errorResponse(bodyRes.message, bodyRes.status);

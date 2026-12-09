@@ -8,7 +8,7 @@
 @property(nonatomic, strong) NSMutableData* buffer;
 @property(nonatomic, copy) NSString* errorMessage;
 @property(nonatomic, assign) BOOL exceededLimit;
-@property(nonatomic, assign) dispatch_semaphore_t semaphore;
+@property(nonatomic, strong) dispatch_semaphore_t semaphore;
 @end
 
 @implementation SkyRescueSessionDelegate

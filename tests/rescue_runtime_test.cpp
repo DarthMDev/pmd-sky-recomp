@@ -633,6 +633,10 @@ void TestHttpUrlValidation() {
     assert(NormalizeRescueEndpoint("http://127.0.0.1:8787/", norm, &err));
     assert(norm == "http://127.0.0.1:8787");
     assert(NormalizeRescueEndpoint("http://localhost:8787", norm, &err));
+    assert(NormalizeRescueEndpoint("https://rescue.example/prefix/", norm, &err));
+    assert(norm == "https://rescue.example/prefix");
+    assert(!NormalizeRescueEndpoint("https://rescue.example/?foo=bar", norm, &err));
+    assert(!NormalizeRescueEndpoint("https://rescue.example/#frag", norm, &err));
     assert(!NormalizeRescueEndpoint("http://example.com", norm, &err));
     assert(!NormalizeRescueEndpoint("https://user:pass@example.com", norm, &err));
 }
