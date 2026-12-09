@@ -1,0 +1,52 @@
+{
+  "cli_version": "0.12.2",
+  "checkpoint_id": "01M9CM9MMB9TYSAD6WEEVQPDK3",
+  "strategy": "manual-commit",
+  "branch": "feat/milestone4-online-rescue",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "patches/ndsrecomp-sky-online-rescue.patch",
+    "runtime/rescue/guest_rescue_bridge.cpp",
+    "runtime/rescue/online_rescue_service.cpp",
+    "runtime/rescue/online_rescue_service.hpp",
+    "runtime/rescue/rescue_http_client.cpp",
+    "runtime/rescue/rescue_http_client_apple.mm",
+    "runtime/rescue/rescue_mail_codec.cpp",
+    "runtime/ui/settings_overlay.cpp",
+    "runtime/ui/settings_overlay.hpp",
+    "scripts/launcher.py",
+    "services/rescue-worker/scripts/apply_migrations.mjs",
+    "services/rescue-worker/src/index.ts",
+    "src/SkyRecompiled.Launcher/Models/LauncherModels.cs",
+    "src/SkyRecompiled.Launcher/Services/RomPreparationService.cs",
+    "tests/SkyRecompiled.Launcher.Tests/Program.cs",
+    "tests/rescue_runtime_test.cpp",
+    "tests/test_milestone3_runtime.py",
+    "tests/test_rescue_runtime.py",
+    "tests/test_rescue_worker.py",
+    "tests/test_wondermail.py",
+    "tools/wondermail.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 216,
+    "layers": {
+      "betterleaks": 86,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 58,
+      "credentialed_uri": 2,
+      "entropy": 70,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "cli_version": "0.12.2",
+  "checkpoint_id": "01M9CM9MMB9TYSAD6WEEVQPDK3",
+  "session_id": "00f570f3-83e9-4226-97c5-cb3add0f3f4c",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-09T05:26:52.929658Z",
+  "branch": "feat/milestone4-online-rescue",
+  "checkpoints_count": 2,
+  "save_step_count": 3,
+  "files_touched": [
+    "patches/ndsrecomp-sky-online-rescue.patch",
+    "runtime/rescue/guest_rescue_bridge.cpp",
+    "runtime/rescue/online_rescue_service.cpp",
+    "runtime/rescue/online_rescue_service.hpp",
+    "runtime/rescue/rescue_http_client.cpp",
+    "runtime/rescue/rescue_http_client_apple.mm",
+    "runtime/rescue/rescue_mail_codec.cpp",
+    "runtime/ui/settings_overlay.cpp",
+    "runtime/ui/settings_overlay.hpp",
+    "scripts/launcher.py",
+    "services/rescue-worker/scripts/apply_migrations.mjs",
+    "services/rescue-worker/src/index.ts",
+    "src/SkyRecompiled.Launcher/Models/LauncherModels.cs",
+    "src/SkyRecompiled.Launcher/Services/RomPreparationService.cs",
+    "tests/SkyRecompiled.Launcher.Tests/Program.cs",
+    "tests/rescue_runtime_test.cpp",
+    "tests/test_milestone3_runtime.py",
+    "tests/test_rescue_runtime.py",
+    "tests/test_rescue_worker.py",
+    "tests/test_wondermail.py",
+    "tools/wondermail.py"
+  ],
+  "agent": "Antigravity",
+  "model": "gemini-pro-orchestrator-g1-pro",
+  "turn_id": "c7b799fe62e3",
+  "redaction": {
+    "replacements": 216,
+    "layers": {
+      "betterleaks": 86,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 58,
+      "credentialed_uri": 2,
+      "entropy": 70,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 41
+  }
+}
