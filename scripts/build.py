@@ -18,7 +18,10 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
 import hashlib
+import json
 import multiprocessing
 import os
 import platform
@@ -27,6 +30,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BUILD_DIR = REPO_ROOT / "build"
@@ -39,6 +43,8 @@ DEFAULT_ROM_PATH = REPO_ROOT / "roms" / "pmdsky.us.nds"
 SDL3_WINDOWS_DLL = Path("x86_64-w64-mingw32/bin/SDL3.dll")
 CLEAN_USA_SHA1 = "5fa96ca8d8dd6405d6cd2bad73ed68bc73a9d152"
 CLEAN_EU_SHA1 = "c838a5adf1ed32d2da8454976e5b1a1aa189c139"
+PROFILE_SCHEMA_VERSION = 1
+TRANSLATOR_VERSION = "sky-asm-translator-v1"
 
 # Ensure Homebrew and standard tool paths are accessible
 for extra_path in ["/opt/homebrew/bin", "/usr/local/bin"]:
@@ -211,37 +217,346 @@ def find_rom(rom_arg: str | None) -> Path:
     sys.exit(1)
 
 
-def compile_game_banks(rom_path: Path, recompiler_bin: Path, forced_region: str | None = None) -> None:
-    """Verify ROM checksum and trigger AOT recompilation of cartridge banks."""
-    log(f"Verifying and extracting ROM: {rom_path}")
+@contextmanager
+def lock_generation_dir(gen_dir: Path):
+    """Acquire an exclusive OS lock matching prepare_rom.py while reading generated banks."""
+    resolved_gen = gen_dir.resolve()
+    resolved_gen.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = resolved_gen.parent / f".{resolved_gen.name}.lock"
+    with lock_path.open("a+b") as lock_file:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                import msvcrt
+                try:
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+            else:
+                import fcntl
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def has_clean_banks_for_region(build_dir: Path, region_mode: str) -> bool:
+    """Return True if --skip-recompile has complete clean banks without requiring --rom."""
+    us_dir = build_dir / "generated_sky_us"
+    if not us_dir.exists() and (build_dir / "generated_sky_na").exists():
+        us_dir = build_dir / "generated_sky_na"
+    eu_dir = build_dir / "generated_sky_eu"
+    has_us = us_dir.is_dir() and any(us_dir.glob("*_dispatch.c"))
+    has_eu = eu_dir.is_dir() and any(eu_dir.glob("*_dispatch.c"))
+    if region_mode == "NA":
+        return has_us
+    if region_mode == "EU":
+        return has_eu
+    if region_mode == "dual":
+        return has_us and has_eu
+    return has_us or has_eu
+def custom_profile_id(region: str, rom_sha1: str) -> str:
+    """Return the deterministic isolated profile identifier for a custom ROM."""
+    reg_code = "us" if region in ("NA", "US") else region.lower()
+    return f"custom_{reg_code}_{rom_sha1[:12].lower()}"
+
+
+def resolve_custom_build_paths(build_dir: Path, region: str, rom_sha1: str) -> dict[str, Path]:
+    """Return isolated extraction, bank, runner, and profile paths for a custom ROM."""
+    pid = custom_profile_id(region, rom_sha1)
+    return {
+        "profile_id": Path(pid),
+        "extracted_dir": build_dir / f"extracted_sky_{pid}",
+        "generated_dir": build_dir / f"generated_sky_{pid}",
+        "runner_dir": build_dir / f"runner-{pid}",
+        "runner_cmake_dir": build_dir / "cmake" / f"runner-{pid}",
+        "profile_dir": build_dir / "profiles" / pid,
+        "profile_json": build_dir / "profiles" / pid / "profile.json",
+    }
+
+
+def get_user_profiles_dir() -> Path:
+    """Return the user-storage directory where launcher custom ASM profiles live."""
+    sys_name = platform.system()
+    if sys_name == "Darwin":
+        base = Path.home() / "Library" / "Application Support" / "SkyRecompiled"
+    elif sys_name == "Windows":
+        appdata = os.environ.get("APPDATA")
+        base = (Path(appdata) if appdata else Path.home() / "AppData" / "Roaming") / "SkyRecompiled"
+    else:
+        xdg_data = os.environ.get("XDG_DATA_HOME")
+        base = (Path(xdg_data) if xdg_data else Path.home() / ".local" / "share") / "SkyRecompiled"
+    return base / "profiles"
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Atomically write UTF-8 text via a temporary sibling file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tf:
+            tmp_path = Path(tf.name)
+            tf.write(text)
+            tf.flush()
+            os.fsync(tf.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+def compute_symbols_sha256(symbols_dir: Path) -> str:
+    """Compute a deterministic SHA-256 across all YAML symbol files in symbols_dir."""
+    h = hashlib.sha256()
+    if symbols_dir.is_dir():
+        for yml in sorted(symbols_dir.rglob("*.yml")):
+            rel = yml.relative_to(symbols_dir).as_posix().encode("utf-8")
+            h.update(rel)
+            h.update(b"\x00")
+            h.update(yml.read_bytes())
+            h.update(b"\x00")
+    return h.hexdigest()
+
+
+def is_custom_bank_cache_valid(
+    generated_dir: Path,
+    rom_sha1: str,
+    region: str,
+    recompiler_bin: Path,
+    symbols_dir: Path | None = None,
+) -> bool:
+    """Check whether generated custom ASM banks match the exact ROM, region, symbols, and recompiler."""
+    profile_path = generated_dir / "profile.json"
+    if not profile_path.is_file() or not recompiler_bin.is_file():
+        return False
+    try:
+        doc = json.loads(profile_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return False
+    if not isinstance(doc, dict):
+        return False
+    if doc.get("schema_version") != PROFILE_SCHEMA_VERSION:
+        return False
+    if doc.get("translator_version") != TRANSLATOR_VERSION:
+        return False
+    if doc.get("rom_sha1") != rom_sha1 or doc.get("region") != region:
+        return False
+    if doc.get("hooks_mode") != "disabled":
+        return False
+    resolved_symbols = symbols_dir if symbols_dir is not None else (REPO_ROOT / "third_party" / "pmdsky-debug" / "symbols")
+    if resolved_symbols.is_dir():
+        expected_symbols_sha = compute_symbols_sha256(resolved_symbols)
+        if doc.get("symbols_sha256") != expected_symbols_sha:
+            return False
+    recompiler_sha256 = hashlib.sha256(recompiler_bin.read_bytes()).hexdigest()
+    if doc.get("recompiler_sha256") != recompiler_sha256:
+        return False
+    gen_files = doc.get("generated_files")
+    if not isinstance(gen_files, list) or not gen_files:
+        return False
+    for name in gen_files:
+        if not isinstance(name, str) or not name or "/" in name or "\\" in name or ".." in name:
+            return False
+        if not (generated_dir / name).is_file():
+            return False
+    return True
+
+
+def write_custom_profile_manifest(
+    profile_json_path: Path,
+    rom_path: Path,
+    runner_bin: Path,
+    extracted_dir: Path,
+    generated_dir: Path,
+    region: str,
+    rom_sha1: str,
+    *,
+    custom_profile_name: str | None = None,
+    register_profiles_dir: Path | None = None,
+    extra_profile_out: Path | None = None,
+) -> Path:
+    """Validate compiled custom bank metadata and atomically emit profile.json."""
+    bank_profile_path = generated_dir / "profile.json"
+    if not bank_profile_path.is_file():
+        raise FileNotFoundError(f"Generated bank metadata missing: {bank_profile_path}")
+    bank_meta: dict[str, Any] = json.loads(bank_profile_path.read_text(encoding="utf-8"))
+    if bank_meta.get("rom_sha1") != rom_sha1:
+        raise ValueError("Generated bank metadata ROM SHA-1 mismatch")
+    exec_sha = bank_meta.get("executable_sha256", "")
+    fp_sha = bank_meta.get("build_fingerprint", "")
+    if not (isinstance(exec_sha, str) and len(exec_sha) == 64):
+        raise ValueError("Generated bank metadata missing valid executable_sha256")
+    if not (isinstance(fp_sha, str) and len(fp_sha) == 64):
+        raise ValueError("Generated bank metadata missing valid build_fingerprint")
+    if bank_meta.get("hooks_mode") != "disabled":
+        raise ValueError(f"Custom ASM profile requires hooks_mode='disabled', got {bank_meta.get('hooks_mode')!r}")
+
+    pid = custom_profile_id(region, rom_sha1)
+    display_name = (
+        custom_profile_name.strip()
+        if custom_profile_name and custom_profile_name.strip()
+        else f"Custom ASM ({region} {rom_sha1[:8]})"
+    )
+    payload = {
+        "schema_version": PROFILE_SCHEMA_VERSION,
+        "translator_version": TRANSLATOR_VERSION,
+        "profile_id": pid,
+        "name": display_name,
+        "rom_path": str(rom_path.resolve()),
+        "rom_sha1": rom_sha1,
+        "executable_sha256": exec_sha,
+        "build_fingerprint": fp_sha,
+        "region": region,
+        "is_custom_rom": True,
+        "game_code": bank_meta.get("game_code", ""),
+        "hooks_mode": "disabled",
+        "hooks": bank_meta.get("hooks", {}),
+        "has_overlay36": bool(bank_meta.get("has_overlay36", False)),
+        "active_overlays": bank_meta.get("active_overlays", []),
+        "extra_overlays": bank_meta.get("extra_overlays", []),
+        "warnings": bank_meta.get("warnings", []),
+        "bank_count": int(bank_meta.get("bank_count", 0)),
+        "runner_path": str(runner_bin.resolve()),
+        "generated_dir": str(generated_dir.resolve()),
+        "extracted_dir": str(extracted_dir.resolve()),
+        "built_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    encoded = json.dumps(payload, indent=2) + "\n"
+    atomic_write_text(profile_json_path, encoded)
+    if register_profiles_dir is not None:
+        reg_path = register_profiles_dir / pid / "profile.json"
+        if reg_path.resolve() != profile_json_path.resolve():
+            atomic_write_text(reg_path, encoded)
+    if extra_profile_out is not None:
+        resolved_extra = extra_profile_out.resolve()
+        if resolved_extra == bank_profile_path.resolve():
+            raise ValueError(f"--profile-out cannot target generated bank metadata file: {resolved_extra}")
+        if resolved_extra != profile_json_path.resolve():
+            atomic_write_text(resolved_extra, encoded)
+        return resolved_extra
+    return profile_json_path
+
+
+def identify_rom_build_target(
+    rom_path: Path,
+    forced_region: str | None = None,
+    *,
+    allow_custom_rom: bool = False,
+    expected_rom_sha1: str | None = None,
+) -> tuple[str, str, bool]:
+    """Compute ROM SHA-1 and enforce clean vs explicit custom ASM build opt-in."""
     rom_bytes = rom_path.read_bytes()
     sha1 = hashlib.sha1(rom_bytes).hexdigest()
+    if expected_rom_sha1:
+        expected = expected_rom_sha1.strip().lower()
+        if sha1 != expected:
+            log_err(f"ROM SHA-1 mismatch: expected {expected}, got {sha1} ({rom_path})")
+            sys.exit(1)
     if sha1 == CLEAN_USA_SHA1:
-        region = "NA"
-    elif sha1 == CLEAN_EU_SHA1:
-        region = "EU"
-    elif forced_region:
-        region = forced_region
-    else:
-        log_err(f"ROM SHA-1 mismatch! Not clean USA ({CLEAN_USA_SHA1}) or Europe ({CLEAN_EU_SHA1})")
+        if forced_region and forced_region != "NA":
+            log_err(f"Region mismatch: ROM is NA, requested {forced_region}")
+            sys.exit(1)
+        return sha1, "NA", False
+    if sha1 == CLEAN_EU_SHA1:
+        if forced_region and forced_region != "EU":
+            log_err(f"Region mismatch: ROM is EU, requested {forced_region}")
+            sys.exit(1)
+        return sha1, "EU", False
+    if not allow_custom_rom:
+        log_err(
+            f"ROM SHA-1 mismatch ({sha1})! Not clean USA ({CLEAN_USA_SHA1}) or Europe ({CLEAN_EU_SHA1}).\n"
+            f"Pass --allow-custom-rom --region NA|EU for SkyTemple/custom ASM ROMs."
+        )
         sys.exit(1)
+    if forced_region not in ("NA", "EU"):
+        log_err("Custom ASM builds require an explicit --region NA or --region EU.")
+        sys.exit(1)
+    return sha1, forced_region, True
 
-    log(f"ROM SHA-1 verified: {sha1} (Region: {region})")
+
+def compile_game_banks(
+    rom_path: Path,
+    recompiler_bin: Path,
+    forced_region: str | None = None,
+    *,
+    allow_custom_rom: bool = False,
+    skip_recompile: bool = False,
+    jobs: int = multiprocessing.cpu_count(),
+    build_dir: Path = BUILD_DIR,
+    expected_rom_sha1: str | None = None,
+) -> tuple[str, str, bool, dict[str, Path] | None]:
+    """Verify ROM checksum and trigger AOT recompilation of clean or custom ASM cartridge banks."""
+    log(f"Verifying and extracting ROM: {rom_path}")
+    sha1, region, is_custom = identify_rom_build_target(
+        rom_path,
+        forced_region,
+        allow_custom_rom=allow_custom_rom,
+        expected_rom_sha1=expected_rom_sha1,
+    )
+    log(f"ROM SHA-1: {sha1} (Region: {region}, Custom ASM: {'yes' if is_custom else 'no'})")
+
     prepare_script = REPO_ROOT / "translator" / "prepare_rom.py"
+    if not is_custom:
+        reg_code = "us" if region == "NA" else "eu"
+        clean_gen_dir = build_dir / f"generated_sky_{reg_code}"
+        if skip_recompile and any(clean_gen_dir.glob("*_dispatch.c")):
+            log(f"Skipping ROM extraction (clean {region} game banks already present).")
+            return sha1, region, False, None
+        run_cmd([
+            sys.executable, str(prepare_script), "--rom", str(rom_path),
+            "--expected-rom-sha1", sha1,
+            "--compile", "--recompiler", str(recompiler_bin), "--jobs", str(jobs),
+        ])
+        return sha1, region, False, None
+
+    custom_paths = resolve_custom_build_paths(build_dir, region, sha1)
+    if skip_recompile and is_custom_bank_cache_valid(
+        custom_paths["generated_dir"], sha1, region, recompiler_bin
+    ):
+        log(f"Skipping custom ROM recompilation (valid isolated cache at {custom_paths['generated_dir']}).")
+        return sha1, region, True, custom_paths
+
     run_cmd([
-        sys.executable, str(prepare_script), "--rom", str(rom_path),
-        "--compile", "--recompiler", str(recompiler_bin),
+        sys.executable, str(prepare_script),
+        "--rom", str(rom_path),
+        "--expected-rom-sha1", sha1,
+        "--allow-custom-rom",
+        "--region", region,
+        "--out-dir", str(custom_paths["extracted_dir"]),
+        "--gen-dir", str(custom_paths["generated_dir"]),
+        "--compile",
+        "--recompiler", str(recompiler_bin),
+        "--jobs", str(jobs),
     ])
+    return sha1, region, True, custom_paths
 
 
 def build_runner(
     jobs: int, build_type: str, region_mode: str = "auto",
     *, sdl3_sdk: Path | None = None, without_game_banks: bool = False,
+    custom_bank_dir: Path | None = None, custom_rom_sha1: str | None = None,
+    custom_runner_dir: Path | None = None, custom_cmake_dir: Path | None = None,
 ) -> Path:
     """Configure and build the native nds_runner executable."""
     log(f"Building nds_runner ({build_type}, region={region_mode})...")
-    runner_build_dir = BUILD_DIR / "runner-fallback" if without_game_banks else RUNNER_BUILD_DIR
-    runner_cmake_dir = CMAKE_BUILD_DIR / runner_build_dir.name
+    if custom_runner_dir is not None:
+        runner_build_dir = custom_runner_dir
+    elif without_game_banks:
+        runner_build_dir = BUILD_DIR / "runner-fallback"
+    else:
+        runner_build_dir = RUNNER_BUILD_DIR
+    runner_cmake_dir = custom_cmake_dir or (CMAKE_BUILD_DIR / runner_build_dir.name)
 
     us_banks = BUILD_DIR / "generated_sky_us"
     if not us_banks.exists() and (BUILD_DIR / "generated_sky_na").exists():
@@ -271,6 +586,12 @@ def build_runner(
 
     if without_game_banks:
         log("Building a runner that uses runtime execution for the cartridge.")
+    elif custom_bank_dir is not None and custom_rom_sha1 is not None:
+        log(f"Configuring isolated custom ASM runner ({custom_rom_sha1[:12]})...")
+        cmake_args.extend([
+            f"-DNDS_TITLE_BANK_DIR={custom_bank_dir}",
+            f"-DNDS_TITLE_ROM_SHA1={custom_rom_sha1}",
+        ])
     elif region_mode == "dual" or (region_mode == "auto" and has_banks(us_banks) and has_banks(eu_banks)):
         log("Configuring dual-region runner (USA + Europe)...")
         cmake_args.extend([
@@ -342,10 +663,29 @@ def main() -> None:
     parser.add_argument("--jobs", "-j", type=int, default=multiprocessing.cpu_count(), help="Parallel build jobs")
     parser.add_argument("--region", choices=["NA", "EU", "dual", "auto"], default="auto", help="Cartridge region target")
     parser.add_argument("--skip-recompile", action="store_true", help="Skip prepare_rom.py if banks exist")
+    parser.add_argument("--allow-custom-rom", action="store_true", help="Allow modified/SkyTemple custom ASM ROMs in isolated caches")
+    parser.add_argument("--custom-profile-name", type=str, default=None, help="Optional display name for the built custom ASM profile")
+    parser.add_argument("--register-profile", action="store_true", help="Register the built custom ASM profile into user storage")
+    parser.add_argument("--profiles-dir", type=Path, default=None, help="Explicit profile registry directory (implies --register-profile)")
+    parser.add_argument("--expected-rom-sha1", type=str, default=None, help="Verify ROM SHA-1 matches this 40-hex digest before building")
+    parser.add_argument("--profile-out", type=Path, default=None, help="Optional invocation-specific path to also write profile.json")
     parser.add_argument("--sdl3-sdk", type=Path, help="Windows/Linux: SDL3 development SDK or install prefix folder")
     parser.add_argument("--without-game-banks", action="store_true", help="Build in build/runner-fallback without a ROM or statically compiled game banks")
     parser.add_argument("--package", action="store_true", help="Package macOS SkyRecompiled.app bundle")
     args = parser.parse_args()
+    if args.expected_rom_sha1 is not None:
+        expected_sha1 = args.expected_rom_sha1.strip().lower()
+        if len(expected_sha1) != 40 or any(c not in "0123456789abcdef" for c in expected_sha1):
+            parser.error("--expected-rom-sha1 must be a 40-character hexadecimal SHA-1 digest")
+        args.expected_rom_sha1 = expected_sha1
+        if args.without_game_banks:
+            parser.error("--expected-rom-sha1 cannot be combined with --without-game-banks")
+        if args.skip_recompile and not args.allow_custom_rom and args.rom is None:
+            parser.error("--expected-rom-sha1 requires --rom (cannot be used with ROM-less --skip-recompile)")
+    if args.allow_custom_rom and args.without_game_banks:
+        parser.error("--allow-custom-rom cannot be combined with --without-game-banks")
+    if args.allow_custom_rom and args.package:
+        parser.error("--package is only supported for clean ROM builds; custom ASM profiles run from their isolated runner directory.")
     if sys.platform == "win32":
         if args.sdl3_sdk is None:
             parser.error("Windows builds require --sdl3-sdk pointing to the extracted SDL3 MinGW SDK.")
@@ -370,19 +710,70 @@ def main() -> None:
     recompiler_bin = build_recompiler(args.jobs, args.build_type)
     generate_freebios(recompiler_bin)
 
+    custom_rom_sha1: str | None = None
+    custom_region: str | None = None
+    custom_paths: dict[str, Path] | None = None
+    is_custom_build = False
+    resolved_rom_path: Path | None = None
+
     if not args.without_game_banks:
-        if args.skip_recompile and any(GENERATED_BANKS_DIR.glob("*_dispatch.c")):
-            log("Skipping ROM extraction (game banks already present).")
+        if args.skip_recompile and not args.allow_custom_rom and args.rom is None and args.expected_rom_sha1 is None and has_clean_banks_for_region(BUILD_DIR, args.region):
+            log("Skipping ROM extraction (clean game banks already present).")
         else:
-            rom_path = find_rom(args.rom)
-            compile_game_banks(rom_path, recompiler_bin, forced_region=args.region if args.region in ("NA", "EU") else None)
+            resolved_rom_path = find_rom(args.rom)
+            custom_rom_sha1, custom_region, is_custom_build, custom_paths = compile_game_banks(
+                resolved_rom_path,
+                recompiler_bin,
+                forced_region=args.region if args.region in ("NA", "EU") else None,
+                allow_custom_rom=args.allow_custom_rom,
+                skip_recompile=args.skip_recompile,
+                jobs=args.jobs,
+                expected_rom_sha1=args.expected_rom_sha1,
+            )
 
-    runner_bin = build_runner(
-        args.jobs, args.build_type, region_mode=args.region,
-        sdl3_sdk=args.sdl3_sdk, without_game_banks=args.without_game_banks,
-    )
+    if is_custom_build and custom_paths:
+        with lock_generation_dir(custom_paths["generated_dir"]):
+            if not custom_rom_sha1 or not custom_region or not is_custom_bank_cache_valid(
+                custom_paths["generated_dir"], custom_rom_sha1, custom_region, recompiler_bin
+            ):
+                log_err(
+                    f"Generated custom bank cache at {custom_paths['generated_dir']} is missing or invalid for ROM {custom_rom_sha1}; refusing to link."
+                )
+                sys.exit(1)
+            runner_bin = build_runner(
+                args.jobs, args.build_type, region_mode=custom_region or args.region,
+                sdl3_sdk=args.sdl3_sdk, without_game_banks=False,
+                custom_bank_dir=custom_paths["generated_dir"],
+                custom_rom_sha1=custom_rom_sha1,
+                custom_runner_dir=custom_paths["runner_dir"],
+                custom_cmake_dir=custom_paths["runner_cmake_dir"],
+            )
+            if resolved_rom_path and custom_rom_sha1 and custom_region:
+                register_dir: Path | None = None
+                if args.profiles_dir is not None:
+                    register_dir = args.profiles_dir.expanduser().resolve()
+                elif args.register_profile:
+                    register_dir = get_user_profiles_dir()
+                profile_out = write_custom_profile_manifest(
+                    custom_paths["profile_json"],
+                    resolved_rom_path,
+                    runner_bin,
+                    custom_paths["extracted_dir"],
+                    custom_paths["generated_dir"],
+                    custom_region,
+                    custom_rom_sha1,
+                    custom_profile_name=args.custom_profile_name,
+                    register_profiles_dir=register_dir,
+                    extra_profile_out=args.profile_out.expanduser().resolve() if args.profile_out is not None else None,
+                )
+                log(f"Custom ASM profile ready: {profile_out}")
+    else:
+        runner_bin = build_runner(
+            args.jobs, args.build_type, region_mode=args.region,
+            sdl3_sdk=args.sdl3_sdk, without_game_banks=args.without_game_banks,
+        )
 
-    if not args.without_game_banks and (args.package or platform.system() == "Darwin"):
+    if not args.without_game_banks and not is_custom_build and (args.package or platform.system() == "Darwin"):
         log("Packaging macOS application bundle...")
         package_script = REPO_ROOT / "scripts" / "package_macos_app.py"
         if package_script.exists():

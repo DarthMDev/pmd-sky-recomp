@@ -22,6 +22,7 @@ internal static class Program
         RunSync("SkySettingsService.RoundTripAndClamping", TestSkySettingsService);
         RunSync("ModManagerService.DiscoveryPrecedenceAndSafety", TestModManagerService);
         RunSync("SaveManagementService.InspectBackupAndRestore", TestSaveManagementService);
+        RunSync("CustomAsmProfileService.ValidationDiscoveryAndIsolation", () => TestCustomAsmProfileServiceAsync().GetAwaiter().GetResult());
 
         Console.WriteLine($"[LauncherTests] Summary: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;
@@ -499,5 +500,126 @@ internal static class Program
         AssertThrows<InvalidDataException>(
             () => SaveManagementService.RestoreBackup(corruptBackup, savesDir),
             "Refuse corrupted non-128KiB save restore");
+    }
+
+    private static async Task TestCustomAsmProfileServiceAsync()
+    {
+        using var tmp = new TempDir();
+        var profilesDir = Path.Combine(tmp.Path, "profiles");
+        var sourceDir = Path.Combine(tmp.Path, "src_profile");
+        Directory.CreateDirectory(sourceDir);
+
+        var fakeRom = Path.Combine(tmp.Path, "hack.nds");
+        var romBytes = Enumerable.Repeat((byte)0x3C, 64 * 1024).ToArray();
+        await File.WriteAllBytesAsync(fakeRom, romBytes);
+        var romSha1 = Convert.ToHexString(SHA1.HashData(romBytes)).ToLowerInvariant();
+        var pid = $"custom_us_{romSha1[..12]}";
+
+        var appBinDir = Path.Combine(tmp.Path, "app_bin");
+        Directory.CreateDirectory(appBinDir);
+        var trustedRunner = Path.Combine(tmp.Path, "build", "runner-custom_us", "nds_runner");
+        Directory.CreateDirectory(Path.GetDirectoryName(trustedRunner)!);
+        await File.WriteAllBytesAsync(trustedRunner, new byte[] { 1, 2, 3, 4 });
+
+        var execSha = new string('a', 64);
+        var buildFp = new string('b', 64);
+        string MakeProfileJson(string id, string hooksMode, string runnerPath, string region = "NA", bool hasOv36 = true) =>
+            System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema_version = 1,
+                translator_version = "sky-asm-translator-v1",
+                profile_id = id,
+                name = $"Test Custom ASM Hack ({region})",
+                rom_path = fakeRom,
+                rom_sha1 = romSha1,
+                executable_sha256 = execSha,
+                build_fingerprint = buildFp,
+                region,
+                is_custom_rom = true,
+                hooks_mode = hooksMode,
+                has_overlay36 = hasOv36,
+                bank_count = 35,
+                runner_path = runnerPath,
+                built_utc = "2026-12-07T00:00:00Z",
+            });
+
+        // 1. Valid registration & discovery by ROM SHA-1 + region filtering
+        var validJson = Path.Combine(sourceDir, "profile.json");
+        await File.WriteAllTextAsync(validJson, MakeProfileJson(pid, "disabled", trustedRunner, "NA"));
+        var euPid = $"custom_eu_{romSha1[..12]}";
+        var euJson = Path.Combine(sourceDir, "profile_eu.json");
+        await File.WriteAllTextAsync(euJson, MakeProfileJson(euPid, "disabled", trustedRunner, "EU"));
+        var registered = CustomAsmProfileService.RegisterProfile(validJson, profilesDir);
+        CustomAsmProfileService.RegisterProfile(euJson, profilesDir);
+        AssertEqual(registered.ProfileId, pid, "Registered profile ID");
+        Assert(registered.IsRunnerAvailable, "Registered custom runner exists");
+        Assert(registered.HasOverlay36, "Overlay 36 flag preserved");
+
+        var found = CustomAsmProfileService.FindProfileByRomSha1(romSha1, profilesDir, tmp.Path, preferredRegion: "NA");
+        Assert(found != null && found.ProfileId == pid, "FindProfileByRomSha1 matches NA profile");
+        var foundEu = CustomAsmProfileService.FindProfileByRomSha1(romSha1, profilesDir, tmp.Path, preferredRegion: "EU");
+        Assert(foundEu != null && foundEu.ProfileId == euPid, "FindProfileByRomSha1 respects preferredRegion=EU");
+        var untrustedRunner = Path.Combine(tmp.Path, "outside_runner");
+        await File.WriteAllBytesAsync(untrustedRunner, new byte[] { 1 });
+        Assert(!CustomAsmProfileService.IsTrustedRunnerPath(untrustedRunner, appBinDir),
+            "Arbitrary temp runner_path is not treated as a trusted build/app runner");
+        Assert(CustomAsmProfileService.IsTrustedRunnerPath(trustedRunner, appBinDir),
+            "Isolated build/runner-* path is trusted");
+
+        // 2. Launch validation passes for unmodified custom ROM, fails closed when ROM changes on disk
+        var (ok1, err1) = await CustomAsmProfileService.ValidateCustomLaunchAsync(fakeRom, registered, baseDirOverride: appBinDir);
+        Assert(ok1 && string.IsNullOrEmpty(err1), "ValidateCustomLaunchAsync accepts matching custom ROM");
+
+        var modifiedRom = (byte[])romBytes.Clone();
+        modifiedRom[0] ^= 0xFF;
+        await File.WriteAllBytesAsync(fakeRom, modifiedRom);
+        var (okMismatch, errMismatch) = await CustomAsmProfileService.ValidateCustomLaunchAsync(fakeRom, registered, baseDirOverride: appBinDir);
+        Assert(!okMismatch && errMismatch.Contains("mismatch", StringComparison.OrdinalIgnoreCase),
+            "ValidateCustomLaunchAsync rejects stale profile after ROM bytes change");
+        await File.WriteAllBytesAsync(fakeRom, romBytes);
+
+        // 3. Reject traversal, mismatched profile_id, and tampered hooks_mode != "disabled"
+        var badIdJson = Path.Combine(sourceDir, "bad_id.json");
+        await File.WriteAllTextAsync(badIdJson, MakeProfileJson("../escape", "disabled", trustedRunner));
+        Assert(!CustomAsmProfileService.TryLoadProfile(badIdJson, out _, out _), "Rejects path traversal profile_id");
+
+        var wrongPrefixJson = Path.Combine(sourceDir, "wrong_id.json");
+        await File.WriteAllTextAsync(wrongPrefixJson, MakeProfileJson("custom_us_000000000000", "disabled", trustedRunner));
+        Assert(!CustomAsmProfileService.TryLoadProfile(wrongPrefixJson, out _, out _), "Rejects mismatched profile_id");
+
+        var tamperedHooksJson = Path.Combine(sourceDir, "bad_hooks.json");
+        await File.WriteAllTextAsync(tamperedHooksJson, MakeProfileJson(pid, "full", trustedRunner));
+        Assert(!CustomAsmProfileService.TryLoadProfile(tamperedHooksJson, out _, out _),
+            "Rejects custom profile with hooks_mode != disabled");
+
+        // 4. Isolated save/savestate paths (both NA and EU profiles) & --disable-sky-hooks argument forwarding
+        var naSavePath = RomPreparationService.GetProfileSavePath(pid);
+        var euSavePath = RomPreparationService.GetProfileSavePath(euPid);
+        var naStatesDir = RomPreparationService.GetProfileSavestatesDir(pid);
+        var euStatesDir = RomPreparationService.GetProfileSavestatesDir(euPid);
+        var expectedNaSavePath = Path.Combine(RomPreparationService.GetSavesDir(), "profiles", pid, "pmdsky.sav");
+        var expectedEuSavePath = Path.Combine(RomPreparationService.GetSavesDir(), "profiles", euPid, "pmdsky.sav");
+        var expectedNaStatesDir = Path.Combine(RomPreparationService.GetSavestatesDir(), "profiles", pid);
+        var expectedEuStatesDir = Path.Combine(RomPreparationService.GetSavestatesDir(), "profiles", euPid);
+        Assert(naSavePath != RomPreparationService.GetSavesPath() && naSavePath == expectedNaSavePath,
+            "NA custom ASM save path is isolated under saves/profiles/<pid>/pmdsky.sav");
+        Assert(euSavePath != RomPreparationService.GetSavesPath() && euSavePath == expectedEuSavePath,
+            "EU custom ASM save path is isolated under saves/profiles/<euPid>/pmdsky.sav");
+        Assert(naSavePath != euSavePath, "NA and EU custom save paths are distinct");
+        Assert(naStatesDir != RomPreparationService.GetSavestatesDir() && naStatesDir == expectedNaStatesDir,
+            "NA custom ASM savestate dir is isolated under savestates/profiles/<pid>");
+        Assert(euStatesDir != RomPreparationService.GetSavestatesDir() && euStatesDir == expectedEuStatesDir,
+            "EU custom ASM savestate dir is isolated under savestates/profiles/<euPid>");
+        Assert(naStatesDir != euStatesDir, "NA and EU custom savestate dirs are distinct");
+
+        var launchArgs = RomPreparationService.BuildLaunchArguments(
+            "/tmp/console", "/tmp/game.toml", fakeRom,
+            RomPreparationService.GetProfileSavePath(pid),
+            RomPreparationService.GetProfileSavestatesDir(pid),
+            "/tmp/sky_settings.toml",
+            modsManifestPath: "/tmp/active_mods.json",
+            disableSkyHooks: true);
+        Assert(launchArgs.Contains("--disable-sky-hooks"), "Launch arguments include --disable-sky-hooks");
+        Assert(launchArgs.Contains("--mods-manifest"), "NitroFS mods coexist with custom ASM launch args");
     }
 }

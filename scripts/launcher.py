@@ -25,16 +25,20 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 CLEAN_USA_SHA1 = "5fa96ca8d8dd6405d6cd2bad73ed68bc73a9d152"
 CLEAN_EU_SHA1 = "c838a5adf1ed32d2da8454976e5b1a1aa189c139"
 VALID_ROM_SHA1S = {CLEAN_USA_SHA1, CLEAN_EU_SHA1}
+PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+SHA1_HEX_RE = re.compile(r"^[0-9a-f]{40}$")
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def get_user_data_dir() -> Path:
@@ -49,6 +53,25 @@ def get_user_data_dir() -> Path:
         xdg_data = os.environ.get("XDG_DATA_HOME")
         base = Path(xdg_data) if xdg_data else Path.home() / ".local" / "share"
         return base / "SkyRecompiled"
+
+
+def find_config_file() -> Path:
+    """Locate game.toml configuration across package and repo layouts."""
+    script_dir = Path(__file__).resolve().parent
+    repo_root = script_dir.parent
+
+    config_candidates = [
+        # Inside macOS .app bundle
+        script_dir.parent / "Resources" / "game.toml",
+        script_dir / "game.toml",
+        script_dir / "config" / "game.toml",
+        repo_root / "config" / "game.toml",
+        repo_root / "game.toml",
+    ]
+    config_file = next((p for p in config_candidates if p.is_file()), None)
+    if not config_file:
+        raise FileNotFoundError("Could not locate game.toml cartridge configuration.")
+    return config_file
 
 
 def find_binary_and_config() -> tuple[Path, Path]:
@@ -72,23 +95,10 @@ def find_binary_and_config() -> tuple[Path, Path]:
         repo_root / "build" / exe_name,
     ]
     runner_bin = next((p for p in runner_candidates if p.is_file()), None)
-
-    # Candidate config paths
-    config_candidates = [
-        # Inside macOS .app bundle
-        script_dir.parent / "Resources" / "game.toml",
-        script_dir / "game.toml",
-        script_dir / "config" / "game.toml",
-        repo_root / "config" / "game.toml",
-        repo_root / "game.toml",
-    ]
-    config_file = next((p for p in config_candidates if p.is_file()), None)
-
     if not runner_bin:
         raise FileNotFoundError(f"Could not locate {exe_name}. Please build SkyRecompiled first.")
-    if not config_file:
-        raise FileNotFoundError("Could not locate game.toml cartridge configuration.")
 
+    config_file = find_config_file()
     return runner_bin, config_file
 
 
@@ -378,13 +388,13 @@ class ProgressDialog:
             pass
 
 
-def verify_sha1(path_str: str, progress_cb=None) -> bool:
+def compute_file_sha1(path_str: str, progress_cb=None) -> Optional[str]:
     p = Path(path_str)
     if not p.is_file():
-        return False
+        return None
     size = p.stat().st_size
     if size == 0:
-        return False
+        return None
     h = hashlib.sha1()
     read_bytes = 0
     with p.open("rb") as f:
@@ -394,7 +404,12 @@ def verify_sha1(path_str: str, progress_cb=None) -> bool:
             if progress_cb:
                 pct = (read_bytes / size) * 60.0
                 progress_cb(pct, f"Verifying ROM integrity... {int((read_bytes / size) * 100)}%")
-    return h.hexdigest().lower() in VALID_ROM_SHA1S
+    return h.hexdigest().lower()
+
+
+def verify_sha1(path_str: str, progress_cb=None) -> bool:
+    digest = compute_file_sha1(path_str, progress_cb=progress_cb)
+    return digest in VALID_ROM_SHA1S if digest is not None else False
 
 
 def load_settings(settings_file: Path) -> dict[str, str]:
@@ -479,6 +494,52 @@ def resolve_active_mods_manifest(
     return None
 
 
+def load_custom_profile(profile_path: Path) -> dict[str, Any]:
+    """Load and fail-closed validate a Custom ASM profile.json manifest."""
+    if not profile_path.is_file():
+        raise ValueError(f"Custom ASM profile not found: {profile_path}")
+    try:
+        doc = json.loads(profile_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise ValueError(f"Unable to parse custom ASM profile {profile_path}: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise ValueError("Custom ASM profile JSON root must be an object.")
+    if type(doc.get("schema_version")) is not int or doc["schema_version"] != 1:
+        raise ValueError("Unsupported custom ASM profile schema_version (expected 1).")
+    profile_id = doc.get("profile_id")
+    if not isinstance(profile_id, str) or not PROFILE_ID_RE.match(profile_id):
+        raise ValueError("Invalid custom ASM profile_id.")
+    if doc.get("region") not in ("NA", "EU"):
+        raise ValueError("Custom ASM profile region must be 'NA' or 'EU'.")
+    if doc.get("is_custom_rom") is not True:
+        raise ValueError("Custom ASM profile must have is_custom_rom = true.")
+    rom_sha1 = doc.get("rom_sha1")
+    if not isinstance(rom_sha1, str) or not SHA1_HEX_RE.match(rom_sha1):
+        raise ValueError("Custom ASM profile rom_sha1 must be 40 lowercase hex chars.")
+    expected_profile_id = f"custom_{'eu' if doc['region'] == 'EU' else 'us'}_{rom_sha1[:12]}"
+    if profile_id != expected_profile_id:
+        raise ValueError(
+            f"Custom ASM profile_id '{profile_id}' does not match expected '{expected_profile_id}'."
+        )
+    exec_sha256 = doc.get("executable_sha256")
+    if not isinstance(exec_sha256, str) or not SHA256_HEX_RE.match(exec_sha256):
+        raise ValueError("Custom ASM profile executable_sha256 must be 64 lowercase hex chars.")
+    build_fp = doc.get("build_fingerprint")
+    if not isinstance(build_fp, str) or not SHA256_HEX_RE.match(build_fp):
+        raise ValueError("Custom ASM profile build_fingerprint must be 64 lowercase hex chars.")
+    if doc.get("hooks_mode") != "disabled":
+        raise ValueError("Custom ASM profile requires hooks_mode = 'disabled'.")
+    runner_path = doc.get("runner_path")
+    if (
+        not isinstance(runner_path, str)
+        or not runner_path.strip()
+        or not Path(runner_path).is_absolute()
+        or not Path(runner_path).is_file()
+    ):
+        raise ValueError(f"Custom ASM runner executable missing or not absolute: {runner_path!r}")
+    return doc
+
+
 def build_runner_command(
     runner_bin: Path,
     config_file: Path,
@@ -488,6 +549,7 @@ def build_runner_command(
     savestate_dir: Path,
     sky_settings_file: Path,
     mods_manifest: Optional[Path] = None,
+    disable_sky_hooks: bool = False,
 ) -> list[str]:
     cmd = [
         str(runner_bin),
@@ -502,6 +564,8 @@ def build_runner_command(
     ]
     if mods_manifest is not None:
         cmd.extend(["--mods-manifest", str(mods_manifest)])
+    if disable_sky_hooks:
+        cmd.append("--disable-sky-hooks")
     return cmd
 
 
@@ -511,13 +575,28 @@ def main() -> None:
     parser.add_argument("--reset-rom", action="store_true", help="Prompt to select a new ROM")
     parser.add_argument("--mods-manifest", type=str, default=None, help="Explicit active_mods.json manifest path")
     parser.add_argument("--no-mods", action="store_true", help="Disable NitroFS mod layer mounting for this launch")
+    parser.add_argument(
+        "--custom-profile",
+        type=str,
+        default=None,
+        help="Explicit path to a Custom ASM profile.json manifest (authorizes executing the profile's runner_path)",
+    )
     parser.add_argument("--check-runner", action="store_true", help="Verify that nds_runner locates and starts with --help")
     args = parser.parse_args()
 
-    try:
-        runner_bin, config_file = find_binary_and_config()
-    except FileNotFoundError as exc:
-        parser.exit(1, f"[SkyRecompiled] {exc}\n")
+    custom_profile: Optional[dict[str, Any]] = None
+    if args.custom_profile:
+        try:
+            custom_profile = load_custom_profile(Path(args.custom_profile).expanduser().resolve())
+            runner_bin = Path(custom_profile["runner_path"])
+            config_file = find_config_file()
+        except (ValueError, FileNotFoundError) as exc:
+            parser.exit(1, f"[SkyRecompiled] {exc}\n")
+    else:
+        try:
+            runner_bin, config_file = find_binary_and_config()
+        except FileNotFoundError as exc:
+            parser.exit(1, f"[SkyRecompiled] {exc}\n")
 
     if args.check_runner:
         res = subprocess.run([str(runner_bin), "--help"], check=False)
@@ -532,47 +611,69 @@ def main() -> None:
     settings_file = user_dir / "settings.toml"
 
     os.environ["TK_SILENCE_DEPRECATION"] = "1"
-    settings = load_settings(settings_file)
-    rom_path = args.rom or settings.get("rom_path")
-
-    if args.reset_rom:
-        clear_saved_rom_path(settings_file)
-        settings.pop("rom_path", None)
-        rom_path = None
-
     progress = None
-    while not rom_path or not verify_sha1(rom_path):
-        if rom_path and not verify_sha1(rom_path):
-            alert(
-                "Invalid ROM Selected",
-                "The selected file does not match a verified clean Explorers of Sky ROM (USA or Europe SHA-1 mismatch).\n\n"
-                "Please select an authentic, unmodified Pokémon Mystery Dungeon: Explorers of Sky .nds cartridge dump.",
+
+    if custom_profile is not None:
+        rom_path = args.rom or custom_profile.get("rom_path")
+        if not rom_path or not Path(rom_path).is_file():
+            parser.exit(1, f"[SkyRecompiled] Custom profile ROM not found: {rom_path!r}\n")
+        actual_sha1 = compute_file_sha1(rom_path)
+        if actual_sha1 != custom_profile["rom_sha1"]:
+            parser.exit(
+                1,
+                f"[SkyRecompiled] Custom ROM SHA-1 mismatch (got {actual_sha1}, profile expects {custom_profile['rom_sha1']}). Rebuild the custom ASM profile.\n",
             )
-        chosen = pick_rom()
-        if not chosen:
-            print("[SkyRecompiled] ROM selection cancelled by user.")
-            sys.exit(0)
+        profile_id = custom_profile["profile_id"]
+        save_path = saves_dir / "profiles" / profile_id / "pmdsky.sav"
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+        savestate_dir = user_dir / "savestates" / "profiles" / profile_id
+        savestate_dir.mkdir(parents=True, exist_ok=True)
+        disable_sky_hooks = True
+        progress = ProgressDialog("SkyRecompiled", "Starting Custom ASM Profile...")
+        progress.update(90, "Launching custom ASM runner (hooks disabled)...")
+    else:
+        settings = load_settings(settings_file)
+        rom_path = args.rom or settings.get("rom_path")
 
-        progress = ProgressDialog("SkyRecompiled", "Verifying cartridge ROM...")
-        if verify_sha1(chosen, progress.update):
-            rom_path = chosen
-            settings["rom_path"] = rom_path
-            save_settings(settings_file, settings)
-            progress.update(75, "Configuring game environment & saves...")
-        else:
-            progress.close()
-            progress = None
-            rom_path = chosen  # will loop and show alert
+        if args.reset_rom:
+            clear_saved_rom_path(settings_file)
+            settings.pop("rom_path", None)
+            rom_path = None
 
-    if not progress:
-        progress = ProgressDialog("SkyRecompiled", "Starting SkyRecompiled...")
-        progress.update(40, "Loading static recompilation banks...")
+        while not rom_path or not verify_sha1(rom_path):
+            if rom_path and not verify_sha1(rom_path):
+                alert(
+                    "Invalid ROM Selected",
+                    "The selected file does not match a verified clean Explorers of Sky ROM (USA or Europe SHA-1 mismatch).\n\n"
+                    "Please select an authentic, unmodified Pokémon Mystery Dungeon: Explorers of Sky .nds cartridge dump.",
+                )
+            chosen = pick_rom()
+            if not chosen:
+                print("[SkyRecompiled] ROM selection cancelled by user.")
+                sys.exit(0)
 
-    progress.update(90, "Launching game engine...")
+            progress = ProgressDialog("SkyRecompiled", "Verifying cartridge ROM...")
+            if verify_sha1(chosen, progress.update):
+                rom_path = chosen
+                settings["rom_path"] = rom_path
+                save_settings(settings_file, settings)
+                progress.update(75, "Configuring game environment & saves...")
+            else:
+                progress.close()
+                progress = None
+                rom_path = chosen  # will loop and show alert
 
-    save_path = saves_dir / "pmdsky.sav"
-    savestate_dir = user_dir / "savestates"
-    savestate_dir.mkdir(parents=True, exist_ok=True)
+        if not progress:
+            progress = ProgressDialog("SkyRecompiled", "Starting SkyRecompiled...")
+            progress.update(40, "Loading static recompilation banks...")
+
+        progress.update(90, "Launching game engine...")
+
+        save_path = saves_dir / "pmdsky.sav"
+        savestate_dir = user_dir / "savestates"
+        savestate_dir.mkdir(parents=True, exist_ok=True)
+        disable_sky_hooks = False
+
     sky_settings_file = user_dir / "sky_settings.toml"
     mods_manifest = resolve_active_mods_manifest(
         user_dir,
@@ -589,6 +690,7 @@ def main() -> None:
         savestate_dir,
         sky_settings_file,
         mods_manifest=mods_manifest,
+        disable_sky_hooks=disable_sky_hooks,
     )
 
     log_path = user_dir / "nds_runner.log"

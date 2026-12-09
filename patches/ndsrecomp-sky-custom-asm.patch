@@ -1,0 +1,109 @@
+diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
+index 835e2eb..8eab022 100644
+--- a/runner/src/frontend.cpp
++++ b/runner/src/frontend.cpp
+@@ -2421,9 +2421,10 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+         : !options.savestate_rom_sha1.empty()
+             ? options.savestate_rom_sha1
+             : options.expected_rom_sha1;
+-    const bool pmd_sky_rom =
++    const bool pmd_sky_clean_rom =
+         rom_sha1 == "5fa96ca8d8dd6405d6cd2bad73ed68bc73a9d152" ||
+         rom_sha1 == "c838a5adf1ed32d2da8454976e5b1a1aa189c139";
++    const bool pmd_sky_rom = pmd_sky_clean_rom && !options.disable_sky_hooks;
+     if (pmd_sky_rom) {
+         options.adaptive_supported = NDS_ADAPTIVE_TOP;
+         const uint16_t saved_width =
+@@ -2874,6 +2875,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+     auto applied_aspect_ratio = settings_overlay.GetState().aspect_ratio;
+     auto applied_hud_layout = settings_overlay.GetState().hud_layout;
+     presentation.single_screen =
++        pmd_sky_rom &&
+         applied_hud_layout == skyrecomp::gpu2d::HudLayoutMode::SingleScreenModern;
+     if (presentation.single_screen) {
+         apply_single_screen_presentation(presentation, true);
+@@ -4157,6 +4159,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+         if (sky_state.hud_layout != applied_hud_layout) {
+             applied_hud_layout = sky_state.hud_layout;
+             presentation.single_screen =
++                pmd_sky_rom &&
+                 applied_hud_layout ==
+                 skyrecomp::gpu2d::HudLayoutMode::SingleScreenModern;
+             presentation.bottom_main = false;
+@@ -4839,9 +4842,9 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+         // LCD available for the map and touchscreen menus.
+         const auto& frame_sky_state = settings_overlay.GetState();
+         const bool single_screen_frame =
+-            presentation.single_screen && !presentation.gl_top;
++            pmd_sky_rom && presentation.single_screen && !presentation.gl_top;
+         const bool weather_bloom_frame =
+-            frame_sky_state.weather_ambient_bloom;
++            pmd_sky_rom && frame_sky_state.weather_ambient_bloom;
+         const bool fps_meter_frame = frame_sky_state.show_fps_meter;
+         const bool game_on_bottom = sky_dungeon && sky_game_screen == 1;
+         const int game_screen = game_on_bottom ? 1 : 0;
+diff --git a/runner/src/frontend.h b/runner/src/frontend.h
+index effaab0..2596ac5 100644
+--- a/runner/src/frontend.h
++++ b/runner/src/frontend.h
+@@ -321,6 +321,7 @@ struct NdsFrontendOptions {
+     std::string savestate_build_id;
+     std::string savestate_rom_sha1;
+     std::string title_rom_sha1;
++    bool disable_sky_hooks = false;
+     // Optional launcher-owned settings file. Runtime-only menu changes update
+     // the existing key/value file when the launcher passes this path.
+     std::string runtime_settings_path;
+diff --git a/runner/src/main.cpp b/runner/src/main.cpp
+index ba8c658..4592c18 100644
+--- a/runner/src/main.cpp
++++ b/runner/src/main.cpp
+@@ -446,6 +446,7 @@ int main(int argc, char** argv) {
+     std::string cli_runtime_settings_path;
+     std::string cli_mods_manifest;
+     std::string cli_mods_dir;
++    bool cli_disable_sky_hooks = false;
+     // beads-yjp.28: where the Tier-3 coverage manifest lands. Empty means
+     // "derive it" (next to the save, else next to the ROM). Written on every
+     // exit path, with no flag required, so a player's ordinary session yields
+@@ -544,6 +545,8 @@ int main(int argc, char** argv) {
+                 return 2;
+             }
+             cli_mods_dir = argv[++i];
++        } else if (a == "--disable-sky-hooks") {
++            cli_disable_sky_hooks = true;
+         } else if (a == "--coverage-manifest" && i + 1 < argc) {
+             cli_coverage_manifest = argv[++i];
+         } else if (a == "--no-coverage-manifest") {
+@@ -728,6 +731,7 @@ int main(int argc, char** argv) {
+                 "[--diagnostics-interval-ms ms] "
+                 "[--runtime-settings-path FILE] "
+                 "[--mods-manifest FILE|--mods-dir DIR] "
++                "[--disable-sky-hooks] "
+                 "[--coverage-manifest out.json|--no-coverage-manifest] "
+                 "[--firmware-path firmware.bin] "
+                 "[--firmware-state-path mutable-firmware.bin] "
+@@ -1848,6 +1852,23 @@ int main(int argc, char** argv) {
+         }
+     }
+     frontend_options.title_rom_sha1 = rom_sha1;
++    frontend_options.disable_sky_hooks = cli_disable_sky_hooks;
++    const bool sky_clean_rom =
++        rom_sha1 == "5fa96ca8d8dd6405d6cd2bad73ed68bc73a9d152" ||
++        rom_sha1 == "c838a5adf1ed32d2da8454976e5b1a1aa189c139";
++    if (!rom.empty()) {
++        if (cli_disable_sky_hooks) {
++            std::fprintf(stderr,
++                         "[sky] fixed-address runtime hooks: disabled (--disable-sky-hooks)\n");
++        } else if (sky_clean_rom) {
++            std::fprintf(stderr,
++                         "[sky] fixed-address runtime hooks: enabled (verified clean ROM)\n");
++        } else {
++            std::fprintf(stderr,
++                         "[sky] fixed-address runtime hooks: disabled (custom/unverified ROM SHA-1 %s)\n",
++                         rom_sha1.c_str());
++        }
++    }
+     std::string execution_error;
+     if (!nds_execution_model_select(cli_execution_model, rom_sha1, execution_error)) {
+         std::fprintf(stderr, "refusing to start: %s\n", execution_error.c_str());

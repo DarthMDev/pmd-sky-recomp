@@ -24,10 +24,40 @@
                             <Button Classes="primary" Content="Browse ROM (.nds)..."
                                     Click="OnBrowseRomClicked"
                                     IsEnabled="{Binding !IsProcessing}"/>
+                            <Button Classes="secondary" Content="Import Custom Profile..."
+                                    Click="OnImportCustomProfileClicked"
+                                    IsEnabled="{Binding !IsProcessing}"/>
                             <Button Classes="danger" Content="Cancel Verification"
                                     Command="{Binding CancelVerificationCommand}"
                                     IsVisible="{Binding IsProcessing}"/>
                         </StackPanel>
+
+                        <TextBlock Text="{Binding StatusMessage}" FontSize="12" Foreground="#BAC2DE"
+                                   TextAlignment="Center" MaxWidth="580" TextWrapping="Wrap"/>
+
+                        <!-- Explicit Custom ASM Profile Opt-In -->
+                        <Border Classes="subcard" IsVisible="{Binding IsCustomRomPromptVisible}" MaxWidth="620" Margin="0,8,0,0">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="Custom ASM ROM Detected (Opt-In Required)" FontSize="13" FontWeight="SemiBold" Foreground="#F9E2AF"/>
+                                <TextBlock Text="{Binding RomSha1, StringFormat='SHA-1: {0}'}" FontSize="11" Foreground="#7F849C"
+                                           FontFamily="JetBrains Mono, Menlo, Consolas, monospace"/>
+                                <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto">
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Base Region:" Classes="label" VerticalAlignment="Center" Margin="0,0,10,8"/>
+                                    <ComboBox Grid.Row="0" Grid.Column="1" ItemsSource="{Binding CustomBuildRegionChoices}"
+                                              SelectedIndex="{Binding SelectedCustomBuildRegionIndex}" HorizontalAlignment="Left" MinWidth="100" Margin="0,0,0,8"/>
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="Profile Name:" Classes="label" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                    <TextBox Grid.Row="1" Grid.Column="1" Classes="mono" Text="{Binding CustomProfileNameInput}"
+                                             Watermark="Optional profile name (e.g. SkyTemple Hack)"/>
+                                </Grid>
+                                <WrapPanel Orientation="Horizontal">
+                                    <Button Classes="primary" Content="Build Custom ASM Profile" Margin="0,0,8,0"
+                                            Command="{Binding BuildCustomProfileCommand}"/>
+                                    <Button Classes="secondary" Content="Import profile.json..."
+                                            Click="OnImportCustomProfileClicked"
+                                            IsEnabled="{Binding !IsProcessing}"/>
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
 
                     <!-- Verified ROM Loaded -->
@@ -40,8 +70,16 @@
                                     <Border Classes="badge">
                                         <TextBlock Text="{Binding RomRegion, StringFormat='Region: {0}'}" FontSize="12" Foreground="#89DCEB"/>
                                     </Border>
-                                    <Border Background="#1C382A" CornerRadius="4" Padding="8,3">
+                                    <Border Background="#1C382A" CornerRadius="4" Padding="8,3"
+                                            IsVisible="{Binding IsCleanVerifiedRom}">
                                         <TextBlock Text="Verified Clean Dump" FontSize="12" Foreground="#A6E3A1"/>
+                                    </Border>
+                                    <Border Background="#3B2E1E" CornerRadius="4" Padding="8,3"
+                                            IsVisible="{Binding IsCustomAsmRom}">
+                                        <TextBlock Text="Custom ASM Profile • Hooks Disabled" FontSize="12" Foreground="#F9E2AF"/>
+                                    </Border>
+                                    <Border Classes="badge" IsVisible="{Binding HasCustomOverlay36}">
+                                        <TextBlock Text="Overlay 36" FontSize="12" Foreground="#94E2D5"/>
                                     </Border>
                                     <Border Background="#282A42" CornerRadius="4" Padding="8,3"
                                             IsVisible="{Binding HasEnabledMods}">
@@ -55,6 +93,13 @@
                                 <TextBlock Text="{Binding RomSizeText}" FontSize="12" Foreground="#A6ADC8"/>
                             </Border>
                         </Grid>
+
+                        <Border Classes="subcard" Padding="12,8" IsVisible="{Binding IsCustomAsmRom}">
+                            <StackPanel Spacing="4">
+                                <TextBlock Text="Active Custom ASM Profile" Classes="label"/>
+                                <TextBlock Text="{Binding CustomProfileSummaryText}" FontSize="11" Foreground="#F9E2AF" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
 
                         <Border Classes="subcard" Padding="12,8">
                             <StackPanel Spacing="4">

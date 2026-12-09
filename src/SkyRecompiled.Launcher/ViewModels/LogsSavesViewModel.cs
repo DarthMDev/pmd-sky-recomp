@@ -18,8 +18,8 @@ namespace SkyRecompiled.Launcher.ViewModels;
 public sealed partial class LogsSavesViewModel : ViewModelBase
 {
     private const int MaxLogLines = 2000;
-    private readonly string _savesDir;
-    private readonly string _savestatesDir;
+    private string _savesDir;
+    private string _savestatesDir;
     private readonly string _logPath;
     private readonly Queue<string> _logLines = new();
     private readonly object _queueLock = new();
@@ -78,6 +78,17 @@ public sealed partial class LogsSavesViewModel : ViewModelBase
 
     [ObservableProperty]
     private string _logText = "No engine logs captured yet. Launch SkyRecompiled to inspect output.";
+
+    [ObservableProperty]
+    private string _saveContextLabel = "Clean Profile";
+
+    public void SetActiveSaveContext(string savesDir, string savestatesDir, string contextLabel)
+    {
+        _savesDir = savesDir;
+        _savestatesDir = savestatesDir;
+        SaveContextLabel = string.IsNullOrWhiteSpace(contextLabel) ? "Clean Profile" : contextLabel;
+        RefreshSaves();
+    }
 
     public bool HasBackups => Backups.Count > 0;
     public bool HasNoBackups => Backups.Count == 0;

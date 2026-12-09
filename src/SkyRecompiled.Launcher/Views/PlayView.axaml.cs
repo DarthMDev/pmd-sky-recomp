@@ -22,4 +22,16 @@ public partial class PlayView : UserControl
             }
         }
     }
+
+    private async void OnImportCustomProfileClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm)
+        {
+            var topLevel = TopLevel.GetTopLevel(this);
+            if (topLevel != null)
+            {
+                await vm.ImportCustomProfileAsync(topLevel.StorageProvider);
+            }
+        }
+    }
 }

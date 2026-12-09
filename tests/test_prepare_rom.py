@@ -23,6 +23,28 @@ def _arm_bl(from_addr: int, to_addr: int) -> int:
     return 0xEB000000 | (delta & 0x00FFFFFF)
 
 
+def _arm_blx_thumb(from_addr: int, to_thumb_addr: int) -> int:
+    diff = to_thumb_addr - (from_addr + 8)
+    h_bit = (diff >> 1) & 1
+    imm24 = (diff >> 2) & 0x00FFFFFF
+    return 0xFA000000 | (h_bit << 24) | imm24
+
+
+def _thumb_bl(from_addr: int, to_thumb_addr: int) -> tuple[int, int]:
+    diff = to_thumb_addr - (from_addr + 4)
+    hi11 = (diff >> 12) & 0x07FF
+    lo11 = (diff >> 1) & 0x07FF
+    return 0xF000 | hi11, 0xF800 | lo11
+
+
+def _thumb_blx_arm(from_addr: int, to_arm_addr: int) -> tuple[int, int]:
+    aligned_pc = (from_addr + 4) & ~3
+    diff = to_arm_addr - aligned_pc
+    hi11 = (diff >> 12) & 0x07FF
+    lo11 = (diff >> 1) & 0x07FE
+    return 0xF000 | hi11, 0xE800 | lo11
+
+
 def _blz_compress_nops_64() -> tuple[bytes, bytes]:
     """Return (compressed_blz, expected_64B_decompressed) for an active overlay."""
     prefix = struct.pack("<III", 0xE12FFF1E, 0xE1A00000, 0xE1A00000)  # 12 bytes
@@ -308,6 +330,204 @@ class TestPrepareRom(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(mock_prep.call_args.args[2], explicit_out)
             self.assertEqual(mock_prep.call_args.kwargs["rom_bytes"], rom_bytes)
+
+    def test_executable_vs_nitrofs_fingerprint_and_hook_policy(self) -> None:
+        rom_bytes, _ = build_synthetic_nds_rom(num_overlays=37, include_ov35_blz=True, include_ov36=True)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            symbols_dir = root / "symbols"
+            write_minimal_symbols(symbols_dir)
+
+            # 1. Baseline custom ROM
+            rom_v1 = root / "hack_v1.nds"
+            rom_v1.write_bytes(rom_bytes)
+            out_v1 = root / "out_v1"
+            prepare_rom_mod.prepare_rom(rom_v1, symbols_dir, out_v1, allow_custom_rom=True, forced_region="NA")
+            m_v1 = json.loads((out_v1 / "manifest.json").read_text(encoding="utf-8"))
+
+            self.assertEqual(m_v1["schema_version"], prepare_rom_mod.PROFILE_SCHEMA_VERSION)
+            self.assertEqual(m_v1["hooks_mode"], "disabled")
+            self.assertTrue(m_v1["has_overlay36"])
+            self.assertEqual(m_v1["extra_overlays"], [36])
+            self.assertEqual(len(m_v1["executable_sha256"]), 64)
+            self.assertEqual(len(m_v1["build_fingerprint"]), 64)
+            for hook_id in prepare_rom_mod.SKY_FIXED_HOOK_IDS:
+                self.assertFalse(m_v1["hooks"][hook_id]["enabled"])
+                self.assertFalse(m_v1["hooks"][hook_id]["compatible"])
+
+            # 2. Appending NitroFS payload bytes (outside executable banks) changes rom_sha1 &
+            # build_fingerprint while keeping executable_sha256 identical.
+            rom_asset_mod = bytearray(rom_bytes)
+            rom_asset_mod.extend(b"NITROFS_ASSET_CHANGE")
+            rom_v1_asset = root / "hack_v1_asset.nds"
+            rom_v1_asset.write_bytes(rom_asset_mod)
+            out_asset = root / "out_asset"
+            prepare_rom_mod.prepare_rom(
+                rom_v1_asset, symbols_dir, out_asset, allow_custom_rom=True, forced_region="NA"
+            )
+            m_asset = json.loads((out_asset / "manifest.json").read_text(encoding="utf-8"))
+            self.assertNotEqual(m_asset["rom_sha1"], m_v1["rom_sha1"])
+            self.assertEqual(m_asset["executable_sha256"], m_v1["executable_sha256"])
+            self.assertNotEqual(m_asset["build_fingerprint"], m_v1["build_fingerprint"])
+
+            # 3. Modifying ARM9 code changes executable_sha256 & build_fingerprint.
+            rom_asm_mod = bytearray(rom_bytes)
+            arm9_off = struct.unpack_from("<I", rom_asm_mod, 0x20)[0]
+            rom_asm_mod[arm9_off + 0x808] ^= 0x01
+            rom_v2 = root / "hack_v2.nds"
+            rom_v2.write_bytes(rom_asm_mod)
+            out_v2 = root / "out_v2"
+            prepare_rom_mod.prepare_rom(rom_v2, symbols_dir, out_v2, allow_custom_rom=True, forced_region="NA")
+            m_v2 = json.loads((out_v2 / "manifest.json").read_text(encoding="utf-8"))
+            self.assertNotEqual(m_v2["executable_sha256"], m_v1["executable_sha256"])
+            self.assertNotEqual(m_v2["build_fingerprint"], m_v1["build_fingerprint"])
+
+            # 4. Verified clean ROM (via KNOWN_ROMS) enables fixed-address hooks cleanly
+            clean_sha = hashlib.sha1(rom_bytes).hexdigest()
+            out_clean = root / "out_clean"
+            with mock.patch.dict(prepare_rom_mod.KNOWN_ROMS, {clean_sha: ("NA", "Test Clean ROM")}):
+                prepare_rom_mod.prepare_rom(rom_v1, symbols_dir, out_clean)
+            m_clean = json.loads((out_clean / "manifest.json").read_text(encoding="utf-8"))
+            self.assertFalse(m_clean["is_custom_rom"])
+            self.assertEqual(m_clean["hooks_mode"], "full")
+            for hook_id in prepare_rom_mod.SKY_FIXED_HOOK_IDS:
+                self.assertTrue(m_clean["hooks"][hook_id]["enabled"])
+
+    def test_arm_thumb_interworking_and_thumb_sinit_discovery_without_yaml(self) -> None:
+        rom_bytes, _ = build_synthetic_nds_rom(num_overlays=37, include_ov35_blz=False, include_ov36=True)
+        rom = bytearray(rom_bytes)
+        ov9_off = struct.unpack_from("<I", rom, 0x50)[0]
+        fat_off = struct.unpack_from("<I", rom, 0x48)[0]
+        _oid, ram_addr, _ram_sz, _bss, _sinit_s, _sinit_e, fid, _cf = struct.unpack_from(
+            "<IIIIIIII", rom, ov9_off + 36 * 32
+        )
+        f_start, _f_end = struct.unpack_from("<II", rom, fat_off + fid * 8)
+
+        # Rewrite ov36 in-place (64 bytes):
+        #  +0x00: ARM BLX -> Thumb 0x023A001A (distinct from sinit +0x10, 2-byte aligned to exercise H bit)
+        #  +0x04: BX lr
+        #  +0x10: Thumb sinit -> Thumb BL -> 0x023A0020; BX lr
+        #  +0x1A: Thumb BLX target -> BX lr
+        #  +0x20: Thumb helper -> Thumb BLX -> ARM 0x023A0030; Thumb BLX -> ARM9 0x02000824; BX lr
+        #  +0x30: ARM target -> BX lr
+        #  +0x3C: sinit table pointing to 0x023A0011 (Thumb)
+        ov36 = bytearray(0x40)
+        struct.pack_into("<II", ov36, 0x00, _arm_blx_thumb(ram_addr + 0x00, ram_addr + 0x1A), 0xE12FFF1E)
+        tbl_hw0, tbl_hw1 = _thumb_bl(ram_addr + 0x10, ram_addr + 0x20)
+        struct.pack_into("<HHH", ov36, 0x10, tbl_hw0, tbl_hw1, 0x4770)
+        struct.pack_into("<H", ov36, 0x1A, 0x4770)
+        tblx_hw0, tblx_hw1 = _thumb_blx_arm(ram_addr + 0x20, ram_addr + 0x30)
+        tblx_a9_hw0, tblx_a9_hw1 = _thumb_blx_arm(ram_addr + 0x24, 0x02000824)
+        struct.pack_into("<HHHHH", ov36, 0x20, tblx_hw0, tblx_hw1, tblx_a9_hw0, tblx_a9_hw1, 0x4770)
+        struct.pack_into("<I", ov36, 0x30, 0xE12FFF1E)
+        struct.pack_into("<I", ov36, 0x3C, (ram_addr + 0x10) | 1)
+        rom[f_start : f_start + 0x40] = ov36
+        struct.pack_into("<II", rom, ov9_off + 36 * 32 + 16, ram_addr + 0x3C, ram_addr + 0x40)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            rom_path = root / "interwork.nds"
+            rom_path.write_bytes(rom)
+            symbols_dir = root / "symbols"
+            write_minimal_symbols(symbols_dir)
+            out_dir = root / "out"
+            _sha, _reg, banks = prepare_rom_mod.prepare_rom(
+                rom_path, symbols_dir, out_dir, allow_custom_rom=True, forced_region="NA"
+            )
+            ov36_bank = next(b for b in banks if b.bank_name == "sky_arm9_ov36_na")
+            ov36_toml = ov36_bank.toml_path.read_text(encoding="utf-8")
+            self.assertIn("addr = 0x023A0010\nmode = \"thumb\"", ov36_toml)
+            self.assertIn("addr = 0x023A001A\nmode = \"thumb\"", ov36_toml)
+            self.assertIn("addr = 0x023A0020\nmode = \"thumb\"", ov36_toml)
+            self.assertIn("addr = 0x023A0030\nmode = \"arm\"", ov36_toml)
+            arm9_bank = next(b for b in banks if b.bank_name == "sky_arm9_main_na")
+            arm9_toml = arm9_bank.toml_path.read_text(encoding="utf-8")
+            self.assertIn("addr = 0x02000824\nmode = \"arm\"", arm9_toml)
+
+    def test_rejects_malformed_custom_layouts_fail_closed(self) -> None:
+        base_rom, _ = build_synthetic_nds_rom(num_overlays=4, include_ov35_blz=False, include_ov36=False)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            symbols_dir = root / "symbols"
+            write_minimal_symbols(symbols_dir)
+
+            def expect_failure(label: str, mutator, pattern: str) -> None:
+                mutated = bytearray(base_rom)
+                mutator(mutated)
+                p = root / f"{label}.nds"
+                p.write_bytes(mutated)
+                with self.assertRaisesRegex(ValueError, pattern, msg=label):
+                    prepare_rom_mod.prepare_rom(
+                        p, symbols_dir, root / f"out_{label}", allow_custom_rom=True, forced_region="NA"
+                    )
+
+            arm9_off = struct.unpack_from("<I", base_rom, 0x20)[0]
+            ov9_off = struct.unpack_from("<I", base_rom, 0x50)[0]
+            arm7_off = struct.unpack_from("<I", base_rom, 0x30)[0]
+
+            # Duplicate overlay ID
+            expect_failure(
+                "dup_ov",
+                lambda r: struct.pack_into("<I", r, ov9_off + 32, 0),
+                "Duplicate overlay ID",
+            )
+            # Overlay exceeding Main RAM 0x02400000 (make ov00 non-empty 0x10 bytes with bss overflowing 0x02400000)
+            fat_off = struct.unpack_from("<I", base_rom, 0x48)[0]
+            ov0_start, _ov0_end = struct.unpack_from("<II", base_rom, fat_off)
+
+            def _make_ov_oob(r: bytearray) -> None:
+                r[ov0_start] = 1
+                struct.pack_into("<III", r, ov9_off + 4, 0x023FFFE0, 0x10, 0x40)
+
+            expect_failure(
+                "ov_ram_oob",
+                _make_ov_oob,
+                "exceeds Main RAM bounds",
+            )
+            # Malformed sinit table on active overlay (sinit_s > sinit_e)
+            def _make_bad_sinit(r: bytearray) -> None:
+                r[ov0_start] = 1
+                struct.pack_into("<II", r, ov9_off + 16, 0x022DC00C, 0x022DC004)
+
+            expect_failure(
+                "bad_sinit",
+                _make_bad_sinit,
+                "malformed sinit range",
+            )
+            # Malformed ARM9 ModuleParams (bss_start > bss_end)
+            expect_failure(
+                "bad_arm9_bss",
+                lambda r: struct.pack_into("<II", r, arm9_off + 0x100 + 12, 0x02000E00, 0x02000D00),
+                "Invalid ARM9 BSS range",
+            )
+            # Malformed ARM7 autoload table
+            expect_failure(
+                "bad_arm7_al",
+                lambda r: struct.pack_into("<I", r, arm7_off + 0x1D0, 0x02380500),
+                "Invalid ARM7 autoload list",
+            )
+            # Invalid compressed overlay size in comp_flag
+            expect_failure(
+                "bad_ov_comp_len",
+                lambda r: struct.pack_into("<I", r, ov9_off + 28, 0x0100FFFF),
+                "compressed size mismatch",
+            )
+            # ARM9 entry_pc pointing at BSS boundary (outside valid executable ranges)
+            expect_failure(
+                "bad_arm9_entry_bss",
+                lambda r: struct.pack_into("<I", r, 0x24, 0x02000C00),
+                "outside valid executable ranges",
+            )
+            # Unaligned sinit_s on active overlay
+            def _make_unaligned_sinit(r: bytearray) -> None:
+                r[ov0_start] = 1
+                struct.pack_into("<II", r, ov9_off + 16, 0x022DC002, 0x022DC006)
+
+            expect_failure(
+                "unaligned_sinit",
+                _make_unaligned_sinit,
+                "malformed sinit range",
+            )
 
 
 if __name__ == "__main__":
