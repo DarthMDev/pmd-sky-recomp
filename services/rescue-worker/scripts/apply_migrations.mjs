@@ -137,7 +137,7 @@ export function backfillLegacyRescueIds(execSql, { batchSize = 100 } = {}) {
   while (true) {
     const cursorFilter = lastId === null ? "" : ` AND id > '${escapeSqlString(lastId)}'`;
     const res = execSql(
-      `SELECT id, rescue_id, mail_id_hex, sos_password FROM rescues WHERE (mail_id_hex IS NULL OR (rescue_id = 0 AND status IN ('open', 'claimed')))${cursorFilter} ORDER BY id LIMIT ${batchSize};`
+      `SELECT id, status, rescue_id, mail_id_hex, sos_password FROM rescues WHERE (mail_id_hex IS NULL OR (rescue_id = 0 AND status IN ('open', 'claimed')))${cursorFilter} ORDER BY id LIMIT ${batchSize};`
     );
     const batch = res?.[0]?.results ?? [];
     if (batch.length === 0) break;
@@ -146,6 +146,9 @@ export function backfillLegacyRescueIds(execSql, { batchSize = 100 } = {}) {
       lastId = String(row.id);
       const ident = decodeSosIdentity(row.sos_password);
       if (!ident) {
+        if (row.status === "completed" || row.status === "expired") {
+          continue;
+        }
         throw new Error(`Cannot backfill mail_id_hex for row ${row.id}: invalid SOS password`);
       }
       if (row.mail_id_hex !== ident.mailIdHex || row.rescue_id !== ident.rescueIdLo32) {

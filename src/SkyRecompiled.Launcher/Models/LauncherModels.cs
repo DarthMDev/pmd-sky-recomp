@@ -77,6 +77,7 @@ public sealed class LauncherPreferences
     public const string DefaultRescueEndpoint = "https://sky-rescue-worker.darthanonymous1.workers.dev";
 
     public string RescueEndpoint { get; set; } = DefaultRescueEndpoint;
+    public bool HasExplicitRescueEndpoint { get; set; } = false;
     public bool RescueOfflineMode { get; set; } = false;
 
     public static string NormalizeEndpoint(string? endpoint)

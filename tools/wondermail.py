@@ -565,7 +565,6 @@ def main() -> None:
     p_sos.add_argument("--dungeon", type=int, default=24, help="Dungeon ID")
     p_sos.add_argument("--floor", type=int, default=15, help="Floor number")
     p_sos.add_argument("--team", type=str, default="Pokepals", help="Team name")
-    p_sos.add_argument("--species", type=int, default=25, help="Fainted leader species (Pikachu=25)")
 
     p_dec = sub.add_parser("decode", help="Decode a Wonder Mail S or Rescue password")
     p_dec.add_argument("password", type=str, help="Password string")
@@ -593,7 +592,6 @@ def main() -> None:
             dungeon_id=args.dungeon,
             floor=args.floor,
             team_name=args.team,
-            client_species=args.species,
             rescue_id=0x12345678,
         )
         pwd = encode_rescue_mail(r)
@@ -607,7 +605,7 @@ def main() -> None:
             print(f"Decoded Wonder Mail S: Dungeon={m.dungeon_id}, Floor={m.floor}, Client={m.client_id}, Target={m.target_id}, RewardItem={m.item_reward}")
         elif len(clean) == 54:
             r = decode_rescue_mail(args.password)
-            print(f"Decoded {r.kind} Rescue: Team='{r.team_name}', Dungeon={r.dungeon_id}, Floor={r.floor}, Species={r.client_species}, ID={r.rescue_id:#x}")
+            print(f"Decoded {r.kind} Rescue: Team='{r.team_name}', Dungeon={r.dungeon_id}, Floor={r.floor}, ID={r.rescue_id:#x}")
         else:
             print(f"ERROR: Unknown password length ({len(clean)} characters). Expected 34 or 54.")
 

@@ -141,8 +141,11 @@ public class RomPreparationService
     {
         var raw = LoadSettings(settingsFile);
         var prefs = new LauncherPreferences();
-        if (raw.TryGetValue("rescue_endpoint", out var ep))
+        if (raw.TryGetValue("rescue_endpoint", out var ep) && !string.IsNullOrWhiteSpace(ep))
+        {
             prefs.RescueEndpoint = LauncherPreferences.NormalizeEndpoint(ep);
+            prefs.HasExplicitRescueEndpoint = true;
+        }
         if (raw.TryGetValue("rescue_offline", out var offline))
             prefs.RescueOfflineMode = string.Equals(offline, "true", StringComparison.OrdinalIgnoreCase) || offline == "1";
         return prefs;
@@ -521,7 +524,18 @@ public class RomPreparationService
         Directory.CreateDirectory(savestateDir);
 
         var skySettingsPath = GetSkySettingsPath();
-        var prefs = LoadPreferences();
+        string? rescueEndpointArg = null;
+        var rescueOfflineArg = false;
+        if (TryLoadPreferences(out var prefs, out var prefsErr))
+        {
+            rescueEndpointArg = prefs.HasExplicitRescueEndpoint ? prefs.RescueEndpoint : null;
+            rescueOfflineArg = prefs.RescueOfflineMode;
+        }
+        else
+        {
+            rescueOfflineArg = true;
+            onLogLine?.Invoke($"[SkyRecompiled] Failed to read launcher preferences ({prefsErr}); launching with online rescue disabled.");
+        }
         var logPath = GetLogPath();
         var psi = new ProcessStartInfo
         {
@@ -540,8 +554,8 @@ public class RomPreparationService
             skySettingsPath,
             modsManifestPath,
             disableSkyHooks,
-            prefs.RescueEndpoint,
-            prefs.RescueOfflineMode))
+            rescueEndpointArg,
+            rescueOfflineArg))
         {
             psi.ArgumentList.Add(arg);
         }

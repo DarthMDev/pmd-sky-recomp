@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <fstream>
 #include <map>
+#include <random>
 #include <sstream>
 #include <variant>
 
@@ -318,6 +319,7 @@ std::string SerializeOutgoingSos(const OutgoingSosRecord& r) {
     oss << "{"
         << "\"rescue_uuid\":" << EscapeJsonString(r.rescue_uuid) << ","
         << "\"owner_token\":" << EscapeJsonString(r.owner_token) << ","
+        << "\"endpoint\":" << EscapeJsonString(r.endpoint) << ","
         << "\"mail_id_hex\":" << EscapeJsonString(r.mail_id_hex) << ","
         << "\"sos_password\":" << EscapeJsonString(r.sos_password) << ","
         << "\"dungeon_id\":" << static_cast<int>(r.dungeon_id) << ","
@@ -337,6 +339,7 @@ std::string SerializeClaimRecord(const ClaimRecord& c) {
     oss << "{"
         << "\"rescue_uuid\":" << EscapeJsonString(c.rescue_uuid) << ","
         << "\"claim_token\":" << EscapeJsonString(c.claim_token) << ","
+        << "\"endpoint\":" << EscapeJsonString(c.endpoint) << ","
         << "\"mail_id_hex\":" << EscapeJsonString(c.mail_id_hex) << ","
         << "\"sos_password\":" << EscapeJsonString(c.sos_password) << ","
         << "\"dungeon_id\":" << static_cast<int>(c.dungeon_id) << ","
@@ -382,10 +385,24 @@ bool OnlineRescueService::Configure(std::string_view endpoint,
     }
 
     std::lock_guard<std::mutex> lock(mu_);
+    const bool endpoint_changed = (normalized != endpoint_);
     const bool state_path_changed = (!state_path.empty() && state_path != state_path_);
     endpoint_ = std::move(normalized);
+    if (endpoint_changed) {
+        ++endpoint_epoch_;
+        board_.clear();
+        board_page_ = 0;
+        board_total_pages_ = 1;
+        board_total_open_ = 0;
+        board_has_prev_ = false;
+        board_has_next_ = false;
+        ClearPendingOnlineJobsLocked();
+    }
     online_enabled_ = online_enabled;
     auto_sync_ = auto_sync;
+    if (!online_enabled_) {
+        ClearPendingOnlineJobsLocked();
+    }
     if (!state_path.empty()) {
         state_path_ = state_path;
     }
@@ -401,6 +418,39 @@ bool OnlineRescueService::Configure(std::string_view endpoint,
     return true;
 }
 
+void OnlineRescueService::ClearPendingOnlineJobsLocked() {
+    job_queue_.clear();
+    post_in_flight_ = false;
+    refresh_in_flight_ = false;
+    poll_own_in_flight_ = false;
+    cancel_in_flight_ = false;
+    thank_you_in_flight_ = false;
+    uploading_claim_uuid_.clear();
+    polling_ty_claim_uuid_.clear();
+}
+
+std::string OnlineRescueService::GenerateClientToken() {
+    std::random_device rd;
+    const uint64_t hi = (static_cast<uint64_t>(rd()) << 32) ^ static_cast<uint64_t>(rd());
+    const uint64_t lo = (static_cast<uint64_t>(rd()) << 32) ^ (++token_seq_);
+    char buf[33];
+    std::snprintf(buf, sizeof(buf), "%016llx%016llx",
+                  static_cast<unsigned long long>(hi),
+                  static_cast<unsigned long long>(lo));
+    return std::string(buf, 32);
+}
+
+void OnlineRescueService::PersistStateOrMarkPendingLocked() {
+    if (SaveStateLocked()) {
+        state_save_pending_ = false;
+    } else {
+        state_save_pending_ = true;
+        if (status_line_.find("unsaved") == std::string::npos) {
+            status_line_ += " (warning: state not yet saved)";
+        }
+    }
+}
+
 void OnlineRescueService::WorkerLoop() {
     while (true) {
         HttpJob job;
@@ -408,6 +458,12 @@ void OnlineRescueService::WorkerLoop() {
             std::unique_lock<std::mutex> lock(mu_);
             cv_.wait(lock, [&] { return stop_worker_ || !job_queue_.empty(); });
             if (stop_worker_) break;
+            if (!online_enabled_) {
+                ClearPendingOnlineJobsLocked();
+                in_flight_ = false;
+                RebuildSnapshotLocked();
+                continue;
+            }
             job = std::move(job_queue_.front());
             job_queue_.pop_front();
             in_flight_ = true;
@@ -426,6 +482,7 @@ void OnlineRescueService::WorkerLoop() {
 }
 
 void OnlineRescueService::EnqueueJob(HttpJob job) {
+    job.endpoint_epoch = endpoint_epoch_;
     job_queue_.push_back(std::move(job));
     cv_.notify_one();
 }
@@ -520,6 +577,9 @@ void OnlineRescueService::HandleCompletedJob(const CompletedJob& completed,
 
     switch (job.kind) {
         case JobKind::RefreshBoard: {
+            if (job.endpoint_epoch != endpoint_epoch_) {
+                return;
+            }
             if (resp.status_code != 200) {
                 status_line_ = server_err.empty() ? "Failed to load Rescue Board" : server_err;
                 return;
@@ -562,7 +622,9 @@ void OnlineRescueService::HandleCompletedJob(const CompletedJob& completed,
             if (board_.empty() && job.target_page > 0 && job.target_page >= board_total_pages_ &&
                 !job.is_page_clamp_retry) {
                 board_page_ = board_total_pages_ - 1;
-                EnqueueBoardFetchLocked(board_page_, true);
+                if (online_enabled_) {
+                    EnqueueBoardFetchLocked(board_page_, true);
+                }
                 return;
             }
 
@@ -580,16 +642,25 @@ void OnlineRescueService::HandleCompletedJob(const CompletedJob& completed,
             if (!outgoing_sos_ || outgoing_sos_->mail_id_hex != job.target_mail_id_hex) return;
             if (resp.status_code == 201 || resp.status_code == 200) {
                 outgoing_sos_->rescue_uuid = GetString(obj, "id");
-                outgoing_sos_->owner_token = GetString(obj, "owner_token");
+                const std::string srv_owner = GetString(obj, "owner_token");
+                if (!srv_owner.empty()) {
+                    outgoing_sos_->owner_token = srv_owner;
+                }
+                outgoing_sos_->endpoint = endpoint_;
                 outgoing_sos_->status = GetString(obj, "status", "open");
+                outgoing_sos_->post_rejected = false;
+                outgoing_sos_->next_post_retry_ms = 0;
                 status_line_ = "SOS posted to Pelipper Board!";
-                SaveStateLocked();
+                PersistStateOrMarkPendingLocked();
                 PushToast("Pelipper Board",
                           "SOS posted for " + DungeonDisplayName(outgoing_sos_->dungeon_id) +
                               " B" + std::to_string(outgoing_sos_->floor) + "F");
-            } else if (resp.status_code == 409) {
-                status_line_ = server_err.empty() ? "This SOS is already posted online" : server_err;
+            } else if (resp.status_code == 400 || resp.status_code == 403 ||
+                       resp.status_code == 404 || resp.status_code == 409) {
+                outgoing_sos_->post_rejected = true;
+                status_line_ = server_err.empty() ? "SOS rejected by Rescue Board" : server_err;
             } else {
+                outgoing_sos_->next_post_retry_ms = next_poll_ms_;
                 status_line_ = server_err.empty() ? "Failed to post SOS" : server_err;
             }
             return;
@@ -597,7 +668,9 @@ void OnlineRescueService::HandleCompletedJob(const CompletedJob& completed,
 
         case JobKind::ClaimEntry: {
             if (resp.status_code != 200) {
-                status_line_ = server_err.empty() ? "Could not claim SOS mission" : server_err;
+                if (job.endpoint_epoch == endpoint_epoch_) {
+                    status_line_ = server_err.empty() ? "Could not claim SOS mission" : server_err;
+                }
                 return;
             }
             const std::string sos_pwd = GetString(obj, "sos_password");
@@ -611,7 +684,8 @@ void OnlineRescueService::HandleCompletedJob(const CompletedJob& completed,
             if (!InjectReceivedSos(main_ram, main_ram_size, region, sos_pwd, &inject_err)) {
                 status_line_ = inject_err;
                 // Automatically release the server claim if injection into local mailbox failed!
-                if (!job.target_uuid.empty() && !claim_tok.empty()) {
+                if (online_enabled_ && job.endpoint_epoch == endpoint_epoch_ &&
+                    !job.target_uuid.empty() && !claim_tok.empty()) {
                     HttpJob unclaim_job;
                     unclaim_job.kind = JobKind::UnclaimEntry;
                     unclaim_job.target_uuid = job.target_uuid;
@@ -626,6 +700,7 @@ void OnlineRescueService::HandleCompletedJob(const CompletedJob& completed,
             ClaimRecord rec;
             rec.rescue_uuid = job.target_uuid;
             rec.claim_token = claim_tok;
+            rec.endpoint = endpoint_;
             rec.mail_id_hex = mail_hex;
             rec.sos_password = sos_pwd;
             rec.dungeon_id = static_cast<uint8_t>(std::clamp<int64_t>(GetInt(obj, "dungeon_id"), 0, 127));
@@ -641,22 +716,23 @@ void OnlineRescueService::HandleCompletedJob(const CompletedJob& completed,
             if (claims_.size() > kMaxSavedClaims) {
                 claims_.erase(claims_.begin());
             }
-            board_.erase(std::remove_if(board_.begin(),
-                                        board_.end(),
-                                        [&](const BoardListing& b) { return b.rescue_uuid == rec.rescue_uuid; }),
-                         board_.end());
-            if (board_total_open_ > 0) {
-                --board_total_open_;
+            if (job.endpoint_epoch == endpoint_epoch_) {
+                board_.erase(std::remove_if(board_.begin(),
+                                            board_.end(),
+                                            [&](const BoardListing& b) { return b.rescue_uuid == rec.rescue_uuid; }),
+                             board_.end());
+                if (board_total_open_ > 0) {
+                    --board_total_open_;
+                }
+                const size_t raw_pages = (board_total_open_ + kBoardPageSize - 1) / kBoardPageSize;
+                board_total_pages_ = std::clamp<size_t>(raw_pages, 1, kMaxBoardPages);
+                board_page_ = std::min(board_page_, board_total_pages_ - 1);
+                board_has_prev_ = (board_page_ > 0);
+                board_has_next_ = (board_page_ + 1 < board_total_pages_) &&
+                                  ((board_page_ + 1) * kBoardPageSize < board_total_open_);
             }
-            const size_t raw_pages = (board_total_open_ + kBoardPageSize - 1) / kBoardPageSize;
-            board_total_pages_ = std::clamp<size_t>(raw_pages, 1, kMaxBoardPages);
-            board_page_ = std::min(board_page_, board_total_pages_ - 1);
-            board_has_prev_ = (board_page_ > 0);
-            board_has_next_ = (board_page_ + 1 < board_total_pages_) &&
-                              ((board_page_ + 1) * kBoardPageSize < board_total_open_);
-            SaveStateLocked();
-            force_next_scan_ = true;
             status_line_ = "Added SOS from Team " + rec.team_name + " to Friend Rescue!";
+            PersistStateOrMarkPendingLocked();
             PushToast("SOS Received!",
                       DungeonDisplayName(rec.dungeon_id) + " B" + std::to_string(rec.floor) +
                           "F added to Pelipper Post Office");
@@ -671,8 +747,8 @@ void OnlineRescueService::HandleCompletedJob(const CompletedJob& completed,
                 outgoing_sos_->rescue_uuid == job.target_uuid) {
                 outgoing_sos_->status = "expired";
                 outgoing_sos_->owner_token.clear();
-                SaveStateLocked();
                 status_line_ = "Cancelled SOS listing on Pelipper Board";
+                PersistStateOrMarkPendingLocked();
             } else if (!server_err.empty()) {
                 status_line_ = server_err;
             }
@@ -699,7 +775,7 @@ void OnlineRescueService::HandleCompletedJob(const CompletedJob& completed,
                 outgoing_sos_->cached_aok_password = aok_pwd;
                 status_line_ = "A-OK Mail received from Team " +
                                (rescuer_team.empty() ? std::string("Rescuer") : rescuer_team) + "!";
-                if (auto_sync_ && !outgoing_sos_->revived_in_game &&
+                if ((auto_sync_ || job.force_apply_aok) && !outgoing_sos_->revived_in_game &&
                     IsOutsideDungeon(GuestMemoryView(main_ram, main_ram_size), region)) {
                     std::string apply_err;
                     if (InjectReceivedAok(main_ram, main_ram_size, region, aok_pwd, &apply_err)) {
@@ -722,7 +798,7 @@ void OnlineRescueService::HandleCompletedJob(const CompletedJob& completed,
                           "Team " + (rescuer_team.empty() ? std::string("Rescuer") : rescuer_team) +
                               " claimed your SOS");
             }
-            SaveStateLocked();
+            PersistStateOrMarkPendingLocked();
             return;
         }
 
@@ -733,16 +809,19 @@ void OnlineRescueService::HandleCompletedJob(const CompletedJob& completed,
             if (it == claims_.end()) return;
             if (resp.status_code == 200) {
                 it->aok_uploaded = true;
+                it->aok_rejected = false;
+                it->next_aok_retry_ms = 0;
                 it->completed_aok_password = job.payload_password;
-                SaveStateLocked();
                 status_line_ = "Uploaded A-OK Mail for Team " + it->team_name + "!";
+                PersistStateOrMarkPendingLocked();
                 PushToast("A-OK Delivered!",
                           "Sent revival A-OK Mail for Team " + it->team_name);
-            } else if (resp.status_code == 409 && server_err.find("already completed") != std::string::npos) {
-                it->aok_uploaded = true;
-                SaveStateLocked();
-                status_line_ = server_err;
+            } else if (resp.status_code == 400 || resp.status_code == 403 ||
+                       resp.status_code == 404 || resp.status_code == 409) {
+                it->aok_rejected = true;
+                status_line_ = server_err.empty() ? "A-OK Mail rejected by server" : server_err;
             } else {
+                it->next_aok_retry_ms = next_poll_ms_;
                 status_line_ = server_err.empty() ? "Failed to upload A-OK Mail" : server_err;
             }
             return;
@@ -752,10 +831,17 @@ void OnlineRescueService::HandleCompletedJob(const CompletedJob& completed,
             if (!outgoing_sos_ || outgoing_sos_->rescue_uuid != job.target_uuid) return;
             if (resp.status_code == 200) {
                 outgoing_sos_->thank_you_uploaded = true;
-                SaveStateLocked();
+                outgoing_sos_->ty_rejected = false;
+                outgoing_sos_->next_ty_retry_ms = 0;
                 status_line_ = "Thank-You Mail delivered to your rescuer!";
+                PersistStateOrMarkPendingLocked();
                 PushToast("Thank-You Sent!", "Reward mail delivered online");
+            } else if (resp.status_code == 400 || resp.status_code == 403 ||
+                       resp.status_code == 404 || resp.status_code == 409) {
+                outgoing_sos_->ty_rejected = true;
+                status_line_ = server_err.empty() ? "Thank-You Mail rejected by server" : server_err;
             } else {
+                outgoing_sos_->next_ty_retry_ms = next_poll_ms_;
                 status_line_ = server_err.empty() ? "Failed to send Thank-You Mail" : server_err;
             }
             return;
@@ -778,8 +864,8 @@ void OnlineRescueService::HandleCompletedJob(const CompletedJob& completed,
             if (InjectReceivedThankYou(main_ram, main_ram_size, region, ty_pwd, &ty_err)) {
                 it->thank_you_injected = true;
                 force_next_scan_ = true;
-                SaveStateLocked();
                 status_line_ = "Received Thank-You Mail from Team " + it->team_name + "!";
+                PersistStateOrMarkPendingLocked();
                 PushToast("Thank-You Mail!",
                           "Gift received from Team " + it->team_name + " in Pelipper Post Office");
             }
@@ -820,18 +906,28 @@ void OnlineRescueService::ReconcileMailbox(uint8_t* main_ram,
             state_dirty = true;
         } else if (outgoing_sos_->sos_password != sm.password && !sm.password.empty()) {
             outgoing_sos_->sos_password = sm.password;
+            outgoing_sos_->post_rejected = false;
+            outgoing_sos_->next_post_retry_ms = 0;
             state_dirty = true;
         }
 
         if (online_enabled_ && auto_sync_ && !post_in_flight_ &&
-            outgoing_sos_->status == "local_only" && !outgoing_sos_->sos_password.empty()) {
+            outgoing_sos_->status == "local_only" && !outgoing_sos_->sos_password.empty() &&
+            !outgoing_sos_->post_rejected && now_ms >= outgoing_sos_->next_post_retry_ms) {
+            if (outgoing_sos_->owner_token.empty()) {
+                outgoing_sos_->owner_token = GenerateClientToken();
+                outgoing_sos_->endpoint = endpoint_;
+                PersistStateOrMarkPendingLocked();
+                state_dirty = false;
+            }
             post_in_flight_ = true;
             HttpJob job;
             job.kind = JobKind::PostSos;
             job.target_mail_id_hex = outgoing_sos_->mail_id_hex;
             job.request.method = "POST";
             job.request.url = endpoint_ + "/v1/rescues";
-            job.request.body = "{\"sos_password\":" + EscapeJsonString(outgoing_sos_->sos_password) + "}";
+            job.request.body = "{\"sos_password\":" + EscapeJsonString(outgoing_sos_->sos_password) +
+                               ",\"owner_token\":" + EscapeJsonString(outgoing_sos_->owner_token) + "}";
             EnqueueJob(std::move(job));
         }
 
@@ -856,6 +952,8 @@ void OnlineRescueService::ReconcileMailbox(uint8_t* main_ram,
         const auto& ty = *last_mailbox_.own_thank_you;
         if (MailIdToHex(ty.mail.mail_id) == outgoing_sos_->mail_id_hex &&
             online_enabled_ && auto_sync_ && !outgoing_sos_->thank_you_uploaded &&
+            !outgoing_sos_->ty_rejected && now_ms >= outgoing_sos_->next_ty_retry_ms &&
+            (outgoing_sos_->endpoint.empty() || outgoing_sos_->endpoint == endpoint_) &&
             !thank_you_in_flight_ && !outgoing_sos_->rescue_uuid.empty() &&
             !outgoing_sos_->owner_token.empty() && outgoing_sos_->status == "completed") {
             thank_you_in_flight_ = true;
@@ -877,9 +975,13 @@ void OnlineRescueService::ReconcileMailbox(uint8_t* main_ram,
             if (claim.mail_id_hex != hex || claim.aok_uploaded) continue;
             if (claim.completed_aok_password != sm.password && !sm.password.empty()) {
                 claim.completed_aok_password = sm.password;
+                claim.aok_rejected = false;
+                claim.next_aok_retry_ms = 0;
                 state_dirty = true;
             }
             if (online_enabled_ && auto_sync_ && uploading_claim_uuid_.empty() &&
+                !claim.aok_rejected && now_ms >= claim.next_aok_retry_ms &&
+                (claim.endpoint.empty() || claim.endpoint == endpoint_) &&
                 !claim.completed_aok_password.empty() && !claim.claim_token.empty()) {
                 uploading_claim_uuid_ = claim.rescue_uuid;
                 HttpJob job;
@@ -899,6 +1001,7 @@ void OnlineRescueService::ReconcileMailbox(uint8_t* main_ram,
     if (online_enabled_ && auto_sync_ && now_ms >= next_poll_ms_) {
         next_poll_ms_ = now_ms + kBasePollIntervalMs;
         if (outgoing_sos_.has_value() && !outgoing_sos_->rescue_uuid.empty() &&
+            (outgoing_sos_->endpoint.empty() || outgoing_sos_->endpoint == endpoint_) &&
             !poll_own_in_flight_ &&
             (outgoing_sos_->status == "open" || outgoing_sos_->status == "claimed" ||
              (outgoing_sos_->status == "completed" && outgoing_sos_->cached_aok_password.empty()))) {
@@ -910,10 +1013,17 @@ void OnlineRescueService::ReconcileMailbox(uint8_t* main_ram,
             job.request.url = endpoint_ + "/v1/rescues/" + outgoing_sos_->rescue_uuid;
             EnqueueJob(std::move(job));
         }
-        if (polling_ty_claim_uuid_.empty()) {
-            for (const auto& claim : claims_) {
-                if (claim.aok_uploaded && !claim.thank_you_injected && !claim.rescue_uuid.empty()) {
+        if (polling_ty_claim_uuid_.empty() && !claims_.empty()) {
+            const size_t n = claims_.size();
+            const size_t start = poll_ty_cursor_ % n;
+            for (size_t offset = 0; offset < n; ++offset) {
+                const size_t idx = (start + offset) % n;
+                const auto& claim = claims_[idx];
+                if (claim.aok_uploaded && !claim.thank_you_injected &&
+                    !claim.rescue_uuid.empty() &&
+                    (claim.endpoint.empty() || claim.endpoint == endpoint_)) {
                     polling_ty_claim_uuid_ = claim.rescue_uuid;
+                    poll_ty_cursor_ = (idx + 1) % n;
                     HttpJob job;
                     job.kind = JobKind::PollThankYou;
                     job.target_uuid = claim.rescue_uuid;
@@ -926,8 +1036,8 @@ void OnlineRescueService::ReconcileMailbox(uint8_t* main_ram,
         }
     }
 
-    if (state_dirty) {
-        SaveStateLocked();
+    if (state_dirty || state_save_pending_) {
+        PersistStateOrMarkPendingLocked();
     }
 }
 
@@ -1049,6 +1159,12 @@ bool OnlineRescueService::RequestPostOwnSos(std::string* error_out) {
         return false;
     }
 
+    if (outgoing_sos_->owner_token.empty()) {
+        outgoing_sos_->owner_token = GenerateClientToken();
+    }
+    outgoing_sos_->endpoint = endpoint_;
+    PersistStateOrMarkPendingLocked();
+
     post_in_flight_ = true;
     status_line_ = "Posting SOS to Pelipper Board...";
     HttpJob job;
@@ -1056,13 +1172,16 @@ bool OnlineRescueService::RequestPostOwnSos(std::string* error_out) {
     job.target_mail_id_hex = outgoing_sos_->mail_id_hex;
     job.request.method = "POST";
     job.request.url = endpoint_ + "/v1/rescues";
-    job.request.body = "{\"sos_password\":" + EscapeJsonString(outgoing_sos_->sos_password) + "}";
+    job.request.body = "{\"sos_password\":" + EscapeJsonString(outgoing_sos_->sos_password) +
+                       ",\"owner_token\":" + EscapeJsonString(outgoing_sos_->owner_token) + "}";
     EnqueueJob(std::move(job));
     RebuildSnapshotLocked();
     return true;
 }
 
-bool OnlineRescueService::RequestClaimBoardEntry(size_t index, std::string* error_out) {
+bool OnlineRescueService::RequestClaimBoardEntry(size_t index,
+                                                 std::string* error_out,
+                                                 std::string_view expected_uuid) {
     std::lock_guard<std::mutex> lock(mu_);
     if (!online_enabled_) {
         if (error_out) *error_out = "Online Rescues are disabled (Offline mode)";
@@ -1070,6 +1189,11 @@ bool OnlineRescueService::RequestClaimBoardEntry(size_t index, std::string* erro
     }
     if (index >= board_.size()) {
         if (error_out) *error_out = "No rescue listing in this slot";
+        return false;
+    }
+    const auto& entry = board_[index];
+    if (!expected_uuid.empty() && entry.rescue_uuid != expected_uuid) {
+        if (error_out) *error_out = "Board listing changed; please confirm again";
         return false;
     }
     if (!last_mailbox_.valid || !last_mailbox_.outside_dungeon) {
@@ -1080,7 +1204,6 @@ bool OnlineRescueService::RequestClaimBoardEntry(size_t index, std::string* erro
         if (error_out) *error_out = "Friend Rescue mailbox is full";
         return false;
     }
-    const auto& entry = board_[index];
     std::string rescuer = last_mailbox_.player_team_name.empty()
                               ? std::string("Explorer")
                               : last_mailbox_.player_team_name;
@@ -1103,7 +1226,29 @@ bool OnlineRescueService::RequestApplyReceivedAok(uint8_t* main_ram,
                                                   pmdsky::Region region,
                                                   std::string* error_out) {
     std::lock_guard<std::mutex> lock(mu_);
-    if (!outgoing_sos_ || outgoing_sos_->cached_aok_password.empty()) {
+    if (!outgoing_sos_) {
+        if (error_out) *error_out = "No active SOS request";
+        return false;
+    }
+    if (outgoing_sos_->cached_aok_password.empty()) {
+        if (online_enabled_ && !outgoing_sos_->rescue_uuid.empty() &&
+            (outgoing_sos_->endpoint.empty() || outgoing_sos_->endpoint == endpoint_)) {
+            if (poll_own_in_flight_) {
+                if (error_out) *error_out = "Already checking board for A-OK Mail";
+                return false;
+            }
+            poll_own_in_flight_ = true;
+            status_line_ = "Checking board for A-OK Mail...";
+            HttpJob job;
+            job.kind = JobKind::PollOwnSos;
+            job.target_uuid = outgoing_sos_->rescue_uuid;
+            job.force_apply_aok = true;
+            job.request.method = "GET";
+            job.request.url = endpoint_ + "/v1/rescues/" + outgoing_sos_->rescue_uuid;
+            EnqueueJob(std::move(job));
+            RebuildSnapshotLocked();
+            return true;
+        }
         if (error_out) *error_out = "No received A-OK Mail ready to apply";
         return false;
     }
@@ -1117,7 +1262,7 @@ bool OnlineRescueService::RequestApplyReceivedAok(uint8_t* main_ram,
     outgoing_sos_->revived_in_game = true;
     force_next_scan_ = true;
     status_line_ = "A-OK Mail applied! Continue from Friend Rescue";
-    SaveStateLocked();
+    PersistStateOrMarkPendingLocked();
     PushToast("Team Revived!", "A-OK Mail applied — continue your adventure!");
     RebuildSnapshotLocked();
     return true;
@@ -1266,7 +1411,7 @@ bool OnlineRescueService::ImportManualPassword(uint8_t* main_ram,
     if (kind == InjectedPasswordKind::AokCompletion && outgoing_sos_ &&
         outgoing_sos_->mail_id_hex == MailIdToHex(decoded.mail_id)) {
         outgoing_sos_->revived_in_game = true;
-        SaveStateLocked();
+        PersistStateOrMarkPendingLocked();
     }
     force_next_scan_ = true;
     status_line_ = ok_msg;
@@ -1326,7 +1471,10 @@ void OnlineRescueService::RebuildSnapshotLocked() {
     s.can_apply_aok =
         last_mailbox_.valid && last_mailbox_.outside_dungeon &&
         last_mailbox_.own_sos.has_value() && outgoing_sos_.has_value() &&
-        !outgoing_sos_->cached_aok_password.empty() && !outgoing_sos_->revived_in_game;
+        !outgoing_sos_->revived_in_game &&
+        (!outgoing_sos_->cached_aok_password.empty() ||
+         (online_enabled_ && !outgoing_sos_->rescue_uuid.empty() &&
+          (outgoing_sos_->endpoint.empty() || outgoing_sos_->endpoint == endpoint_)));
     s.can_send_thank_you =
         online_enabled_ && last_mailbox_.valid && last_mailbox_.own_thank_you.has_value() &&
         outgoing_sos_.has_value() && !outgoing_sos_->thank_you_uploaded &&
@@ -1352,12 +1500,12 @@ void OnlineRescueService::RebuildSnapshotLocked() {
     snapshot_ = std::move(s);
 }
 
-void OnlineRescueService::SaveStateLocked() const {
-    if (state_path_.empty()) return;
+bool OnlineRescueService::SaveStateLocked() const {
+    if (state_path_.empty()) return true;
     std::error_code ec;
     if (state_path_.has_parent_path()) {
         std::filesystem::create_directories(state_path_.parent_path(), ec);
-        if (ec) return;
+        if (ec) return false;
     }
 
     std::ostringstream oss;
@@ -1378,13 +1526,14 @@ void OnlineRescueService::SaveStateLocked() const {
     tmp += ".tmp";
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) return;
+        if (!out) return false;
         const std::string data = oss.str();
         out.write(data.data(), static_cast<std::streamsize>(data.size()));
         out.flush();
-        if (!out) return;
+        if (!out) return false;
     }
     std::filesystem::rename(tmp, state_path_, ec);
+    return !ec;
 }
 
 void OnlineRescueService::LoadStateLocked() {
@@ -1406,6 +1555,7 @@ void OnlineRescueService::LoadStateLocked() {
         OutgoingSosRecord rec;
         rec.rescue_uuid = GetString(o, "rescue_uuid");
         rec.owner_token = GetString(o, "owner_token");
+        rec.endpoint = GetString(o, "endpoint");
         rec.mail_id_hex = GetString(o, "mail_id_hex");
         rec.sos_password = GetString(o, "sos_password");
         rec.dungeon_id = static_cast<uint8_t>(std::clamp<int64_t>(GetInt(o, "dungeon_id"), 0, 127));
@@ -1429,6 +1579,7 @@ void OnlineRescueService::LoadStateLocked() {
             ClaimRecord rec;
             rec.rescue_uuid = GetString(*c, "rescue_uuid");
             rec.claim_token = GetString(*c, "claim_token");
+            rec.endpoint = GetString(*c, "endpoint");
             rec.mail_id_hex = GetString(*c, "mail_id_hex");
             rec.sos_password = GetString(*c, "sos_password");
             rec.dungeon_id = static_cast<uint8_t>(std::clamp<int64_t>(GetInt(*c, "dungeon_id"), 0, 127));

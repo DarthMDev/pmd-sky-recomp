@@ -227,11 +227,11 @@ class TestFriendRescueMail(unittest.TestCase):
             dungeon_seed=0x334455,
         )
         pwd = encode_rescue_mail(sos)
-        for raw_idx in range(52):
+        for raw_idx in range(53):
             pos = RESCUE_BITS_SWAP[raw_idx]
             alt = "W" if pwd[pos] != "W" else "&"
             corrupted = pwd[:pos] + alt + pwd[pos + 1 :]
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "Invalid Rescue Mail checksum"):
                 decode_rescue_mail(corrupted)
 
     def test_lowercase_and_hyphen_handling(self):

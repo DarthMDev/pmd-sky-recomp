@@ -98,8 +98,8 @@ uint8_t LookupMaxRescueAttempts(GuestMemoryView mem,
     if (layout.dungeon_restrictions_addr != 0) {
         const uint32_t entry_addr =
             layout.dungeon_restrictions_addr + static_cast<uint32_t>(dungeon_id) * 12u;
-        if (InStrict4MiBRam(mem, entry_addr, 1)) {
-            const int8_t val = mem.read_or<int8_t>(entry_addr, 3);
+        if (InStrict4MiBRam(mem, entry_addr, 5)) {
+            const int8_t val = mem.read_or<int8_t>(entry_addr + 4u, 3);
             if (val > 0) return static_cast<uint8_t>(val);
         }
     }

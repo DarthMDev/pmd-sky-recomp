@@ -191,6 +191,12 @@ bool NormalizePassword(std::string_view input,
             }
             return false;
         }
+        if (out_clean.size() >= kRescuePasswordLength) {
+            if (error_out) {
+                *error_out = "Rescue password must be 54 characters (got >54)";
+            }
+            return false;
+        }
         out_clean.push_back(upper);
     }
     if (out_clean.size() != kRescuePasswordLength) {
@@ -375,7 +381,9 @@ SosMailRaw PackRawSosMail(const RescueMail& mail) noexcept {
     raw[0x00] = mail.mail_type;
     raw[0x04] = mail.dungeon_id;
     raw[0x05] = mail.floor;
-    WriteU32LE(raw.data() + 0x08, mail.mail_type == 1 ? (mail.dungeon_seed & 0xFFFFFFU) : 0U);
+    const bool is_sos = (mail.mail_type == static_cast<uint8_t>(RescueMailType::SosRequest) ||
+                         mail.mail_type == static_cast<uint8_t>(RescueMailType::SosReceived));
+    WriteU32LE(raw.data() + 0x08, is_sos ? (mail.dungeon_seed & 0xFFFFFFU) : 0U);
     WriteU64LE(raw.data() + 0x0C, mail.wfc_id);
     WriteU64LE(raw.data() + 0x14, mail.mail_id);
     raw[0x1C] = mail.revives_left;

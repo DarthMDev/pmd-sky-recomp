@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstring>
 
 #if defined(_WIN32)
@@ -187,6 +188,16 @@ HttpResponse PerformHttpRequest(const HttpRequest& request) {
         headers += L"Content-Type: " + ToWide(request.content_type) + L"\r\n";
     }
 
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(kHttpTotalTimeoutSeconds);
+    auto remaining_ms = [&deadline]() -> DWORD {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) return 0;
+        const auto ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        return static_cast<DWORD>(std::max<long long>(1, ms));
+    };
+
     const BOOL sent = WinHttpSendRequest(
         hreq,
         headers.c_str(),
@@ -215,11 +226,26 @@ HttpResponse PerformHttpRequest(const HttpRequest& request) {
     resp.status_code = static_cast<int>(status_code);
 
     DWORD avail = 0;
-    while (WinHttpQueryDataAvailable(hreq, &avail) && avail > 0) {
+    while (true) {
+        DWORD rem = remaining_ms();
+        if (rem == 0) {
+            resp.error = "HTTP request timed out";
+            break;
+        }
+        WinHttpSetOption(hreq, WINHTTP_OPTION_RECEIVE_TIMEOUT, &rem, sizeof(rem));
+        if (!WinHttpQueryDataAvailable(hreq, &avail) || avail == 0) {
+            break;
+        }
         if (resp.body.size() + avail > kMaxHttpResponseBytes) {
             resp.error = "Response exceeded 256 KiB limit";
             break;
         }
+        rem = remaining_ms();
+        if (rem == 0) {
+            resp.error = "HTTP request timed out";
+            break;
+        }
+        WinHttpSetOption(hreq, WINHTTP_OPTION_RECEIVE_TIMEOUT, &rem, sizeof(rem));
         const size_t prev = resp.body.size();
         resp.body.resize(prev + avail);
         DWORD read_bytes = 0;

@@ -196,15 +196,31 @@ console.log(JSON.stringify(results));
 """.replace("__WORKER_URI__", repr(WORKER_SCRIPT.resolve().as_uri()))
         import json
 
+        ver_res = subprocess.run([node, "--version"], capture_output=True, text=True)
+        if ver_res.returncode != 0:
+            self.skipTest("Node.js --version failed")
+        parts = ver_res.stdout.strip().lstrip("v").split(".")
+        try:
+            major, minor = int(parts[0]), int(parts[1])
+        except (ValueError, IndexError):
+            self.skipTest(f"Unrecognized Node.js version: {ver_res.stdout!r}")
+        if (major, minor) < (22, 6):
+            self.skipTest(f"Node.js >= 22.6 required for TypeScript strip-types (got {ver_res.stdout.strip()})")
+        ts_flags = ["--experimental-strip-types"] if (major, minor) < (23, 6) else []
+
         ts_res = subprocess.run(
-            [node, "--experimental-strip-types", "--input-type=module", "-e", ts_driver],
+            [node, *ts_flags, "--input-type=module", "-e", ts_driver],
             input=json.dumps([pwd for _, pwd in encoded_pairs]),
             capture_output=True,
             text=True,
         )
-        if ts_res.returncode != 0:
-            self.skipTest(f"Node --experimental-strip-types unavailable: {ts_res.stderr}")
+        self.assertEqual(
+            ts_res.returncode,
+            0,
+            f"TypeScript parity driver failed:\nSTDOUT:\n{ts_res.stdout}\nSTDERR:\n{ts_res.stderr}",
+        )
         ts_outputs = json.loads(ts_res.stdout)
+        self.assertEqual(len(ts_outputs), len(encoded_pairs))
         for (vec, _), ts_line in zip(encoded_pairs, ts_outputs):
             expected = (
                 f"{vec['mail_type']}|{vec['dungeon_id']}|{vec['floor']}|"

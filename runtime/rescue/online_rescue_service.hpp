@@ -28,6 +28,7 @@ using HttpTransportFn = std::function<HttpResponse(const HttpRequest&)>;
 struct OutgoingSosRecord {
     std::string rescue_uuid;
     std::string owner_token;
+    std::string endpoint;
     std::string mail_id_hex;
     std::string sos_password;
     uint8_t dungeon_id = 0;
@@ -38,11 +39,16 @@ struct OutgoingSosRecord {
     std::string cached_aok_password;
     bool revived_in_game = false;
     bool thank_you_uploaded = false;
+    bool post_rejected = false;
+    uint64_t next_post_retry_ms = 0;
+    bool ty_rejected = false;
+    uint64_t next_ty_retry_ms = 0;
 };
 
 struct ClaimRecord {
     std::string rescue_uuid;
     std::string claim_token;
+    std::string endpoint;
     std::string mail_id_hex;
     std::string sos_password;
     uint8_t dungeon_id = 0;
@@ -52,6 +58,8 @@ struct ClaimRecord {
     bool aok_uploaded = false;
     bool thank_you_injected = false;
     std::string completed_aok_password;
+    bool aok_rejected = false;
+    uint64_t next_aok_retry_ms = 0;
 };
 
 struct BoardListing {
@@ -129,7 +137,9 @@ public:
     bool RequestPostOwnSos(std::string* error_out = nullptr);
 
     /// Triggers an async POST /v1/rescues/:id/claim for board slot `index`.
-    bool RequestClaimBoardEntry(size_t index, std::string* error_out = nullptr);
+    bool RequestClaimBoardEntry(size_t index,
+                                std::string* error_out = nullptr,
+                                std::string_view expected_uuid = {});
 
     /// Applies any cached received A-OK Mail into Slot 0 / Slot 1 on the main thread.
     bool RequestApplyReceivedAok(uint8_t* main_ram,
@@ -181,6 +191,8 @@ private:
         std::string team_name;
         size_t target_page = 0;
         bool is_page_clamp_retry = false;
+        uint64_t endpoint_epoch = 1;
+        bool force_apply_aok = false;
     };
 
     struct CompletedJob {
@@ -191,6 +203,9 @@ private:
     void WorkerLoop();
     void EnqueueJob(HttpJob job);
     void EnqueueBoardFetchLocked(size_t target_page, bool is_clamp_retry = false);
+    void ClearPendingOnlineJobsLocked();
+    std::string GenerateClientToken();
+    void PersistStateOrMarkPendingLocked();
     void HandleCompletedJob(const CompletedJob& completed,
                             uint8_t* main_ram,
                             size_t main_ram_size,
@@ -202,7 +217,7 @@ private:
                           uint64_t now_ms);
     void PushToast(std::string title, std::string body);
     void RebuildSnapshotLocked();
-    void SaveStateLocked() const;
+    [[nodiscard]] bool SaveStateLocked() const;
     void LoadStateLocked();
     void NoteNetworkFailure(uint64_t now_ms);
     void ResetNetworkBackoff();
@@ -217,9 +232,13 @@ private:
     bool in_flight_ = false;
 
     std::string endpoint_ = kDefaultRescueEndpoint;
+    uint64_t endpoint_epoch_ = 1;
     bool online_enabled_ = true;
     bool auto_sync_ = true;
     std::filesystem::path state_path_;
+    bool state_save_pending_ = false;
+    size_t poll_ty_cursor_ = 0;
+    uint64_t token_seq_ = 0;
 
     MailboxSnapshot last_mailbox_{};
     std::optional<OutgoingSosRecord> outgoing_sos_;

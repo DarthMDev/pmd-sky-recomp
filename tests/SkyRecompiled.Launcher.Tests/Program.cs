@@ -205,10 +205,13 @@ internal static class Program
             "/tmp/sky_settings.toml",
             rescueEndpoint: "https://rescue.example",
             rescueOffline: true);
-        Assert(argsWithRescue.Contains("--rescue-endpoint") &&
-               argsWithRescue.Contains("https://rescue.example") &&
-               argsWithRescue.Contains("--rescue-offline"),
-               "Forwards rescue endpoint and offline flag when supplied");
+        var rescueArgList = argsWithRescue.ToList();
+        var epIdx = rescueArgList.IndexOf("--rescue-endpoint");
+        Assert(epIdx >= 0 &&
+               epIdx + 1 < rescueArgList.Count &&
+               rescueArgList[epIdx + 1] == "https://rescue.example" &&
+               rescueArgList.Contains("--rescue-offline"),
+               "Forwards rescue endpoint and offline flag in order when supplied");
     }
 
     private static void TestLocateEngineBinaries()

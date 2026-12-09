@@ -819,7 +819,10 @@ int SkySettingsOverlay::CallbackRunAction(
             return 0;
         }
         self->RefreshRescueUi();
-        if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Team revived!");
+        if (self->ui_) {
+            const auto updated = self->bindings_.rescue_service->GetSnapshot();
+            recomp_runtime_ui_set_status(self->ui_, updated.status_line.c_str());
+        }
         return 1;
     }
     if (key == kKeyRescueUploadAok) {
@@ -868,15 +871,29 @@ int SkySettingsOverlay::CallbackRunAction(
         if (!self->bindings_.rescue_service) return 0;
         const auto snap = self->bindings_.rescue_service->GetSnapshot();
         if (static_cast<size_t>(board_idx) >= snap.board.size()) {
+            self->pending_claim_uuid_.clear();
             if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Slot is empty");
             return 0;
         }
-        if (self->ui_ && !recomp_runtime_ui_confirm(self->ui_, item, "Press again to claim SOS")) {
-            return 0;
+        const std::string& row_uuid = snap.board[static_cast<size_t>(board_idx)].rescue_uuid;
+        if (self->ui_) {
+            if (!recomp_runtime_ui_confirm(self->ui_, item, "Press again to claim SOS")) {
+                self->pending_claim_uuid_ = row_uuid;
+                return 0;
+            }
+            if (self->pending_claim_uuid_ != row_uuid) {
+                self->pending_claim_uuid_ = row_uuid;
+                self->RefreshRescueUi();
+                (void)recomp_runtime_ui_confirm(self->ui_, item, "Listing changed - press again to claim");
+                return 0;
+            }
         }
+        const std::string expected_uuid = self->pending_claim_uuid_;
+        self->pending_claim_uuid_.clear();
         std::string err;
         if (!self->bindings_.rescue_service->RequestClaimBoardEntry(
-                static_cast<size_t>(board_idx), &err)) {
+                static_cast<size_t>(board_idx), &err, expected_uuid)) {
+            self->RefreshRescueUi();
             if (self->ui_) recomp_runtime_ui_set_status(self->ui_, err.c_str());
             return 0;
         }

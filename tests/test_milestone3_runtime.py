@@ -46,14 +46,31 @@ class TestMilestone3Runtime(unittest.TestCase):
         res_c = subprocess.run(c_compile_cmd, capture_output=True, text=True)
         self.assertEqual(res_c.returncode, 0, f"recomp-ui C compilation failed: {res_c.stderr}")
 
+        import sys
+
         exe_suffix = ".exe" if os.name == "nt" else ""
         bin_path = build_dir / f"test_milestone3_runtime{exe_suffix}"
-        static_flags = ["-static"] if os.name == "nt" and Path(cxx_compiler).stem.startswith("g++") else []
+        platform_flags: list[str] = []
+        extra_srcs: list[str] = [
+            str(REPO_ROOT / "runtime" / "rescue" / "rescue_mail_codec.cpp"),
+            str(REPO_ROOT / "runtime" / "rescue" / "guest_rescue_bridge.cpp"),
+            str(REPO_ROOT / "runtime" / "rescue" / "rescue_http_client.cpp"),
+            str(REPO_ROOT / "runtime" / "rescue" / "online_rescue_service.cpp"),
+        ]
+        if sys.platform == "darwin":
+            extra_srcs.append(str(REPO_ROOT / "runtime" / "rescue" / "rescue_http_client_apple.mm"))
+            platform_flags.extend(["-fobjc-arc", "-framework", "Foundation", "-pthread"])
+        elif os.name == "nt":
+            if Path(cxx_compiler).stem.startswith("g++"):
+                platform_flags.append("-static")
+            platform_flags.extend(["-lwinhttp", "-pthread"])
+        else:
+            platform_flags.append("-pthread")
+
         cpp_compile_cmd = [
             cxx_compiler,
             "-std=c++20",
             "-UNDEBUG",
-            *static_flags,
             f"-I{REPO_ROOT / 'include'}",
             f"-I{REPO_ROOT / 'runtime'}",
             f"-I{recomp_ui_inc}",
@@ -66,7 +83,9 @@ class TestMilestone3Runtime(unittest.TestCase):
             str(REPO_ROOT / "runtime" / "ui" / "settings_overlay.cpp"),
             str(REPO_ROOT / "runtime" / "ui" / "guest_ui_state.cpp"),
             str(REPO_ROOT / "runtime" / "ui" / "remaster_hud.cpp"),
+            *extra_srcs,
             str(recomp_ui_obj),
+            *platform_flags,
             "-o",
             str(bin_path),
         ]

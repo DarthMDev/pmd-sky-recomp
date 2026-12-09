@@ -77,6 +77,23 @@ class MockD1Database {
       const { filtered } = this._filterList(sql, args);
       return { total: filtered.length };
     }
+    if (sql.startsWith("UPDATE rescues SET status = 'claimed'")) {
+      const changes = this._run(sql, args);
+      if (changes === 0) return null;
+      const id = args[4];
+      const hit = this.rows.find((r) => r.id === id);
+      return hit ? { ...hit } : null;
+    }
+    if (sql.includes("WHERE status IN ('open', 'claimed')")) {
+      const [sosPwd, did, floor, mailIdHex] = args;
+      const hit = this.rows.find(
+        (r) =>
+          (r.status === "open" || r.status === "claimed") &&
+          (r.sos_password === sosPwd ||
+            (r.dungeon_id === did && r.floor === floor && r.mail_id_hex === mailIdHex))
+      );
+      return hit ? { ...hit } : null;
+    }
     if (sql.includes("FROM rescues WHERE id = ?")) {
       const [id] = args;
       const hit = this.rows.find((r) => r.id === id);
@@ -349,11 +366,11 @@ process.stdout.write(JSON.stringify({{ results }}));
             create_aok_from_sos(sos, rescuer_team="Other", rescuer_id=0x9999888877776666)
         )
         unrelated_aok_pwd = encode_rescue_mail(
-            RescueMailData("A-OK", 24, 15, "Saviors", rescue_id=0xCAFE000111112222, revives_left=2, rescuer_id=0x1111222233334444)
+            RescueMailData("A-OK", 24, 15, "Saviors", rescue_id=0xCAFE00029ABCDEF0, revives_left=2, rescuer_id=0x1111222233334444)
         )
         ty_pwd = encode_rescue_mail(create_thank_you_from_aok(aok, team_name="Pokepals"))
         wrong_ty_id_pwd = encode_rescue_mail(
-            RescueMailData("THANK-YOU", 24, 15, "Pokepals", rescue_id=0xCAFE000122223333, revives_left=2, rescuer_id=0x1111222233334444)
+            RescueMailData("THANK-YOU", 24, 15, "Pokepals", rescue_id=0xCAFE00029ABCDEF0, revives_left=2, rescuer_id=0x1111222233334444)
         )
         wrong_ty_rescuer_pwd = encode_rescue_mail(
             RescueMailData("THANK-YOU", 24, 15, "Pokepals", rescue_id=0xCAFE00019ABCDEF0, revives_left=2, rescuer_id=0x5555555555555555)

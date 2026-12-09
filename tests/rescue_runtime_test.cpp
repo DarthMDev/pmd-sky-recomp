@@ -70,15 +70,37 @@ std::vector<uint8_t> CreateSyntheticRam(pmdsky::Region region,
     // Optional DUNGEON_RESTRICTIONS: `ldr r0, [pc, #0x10]` at GetMaxRescueAttempts + 0x08
     WriteU32(ram, syms.GetMaxRescueAttempts + 0x08u, 0xE59F0010u);
     WriteU32(ram, syms.GetMaxRescueAttempts + 0x20u, kRestrictionsAddr);
-    // Dungeon 20 restriction byte: max_rescue_attempts = 5
+    // Dungeon 12 & 20 restriction byte: max_rescue_attempts lives at offset +4 of the 12-byte entry
     const uint8_t five = 5;
-    WriteBytes(ram, kRestrictionsAddr + 20u * 12u, &five, 1);
+    WriteBytes(ram, kRestrictionsAddr + 12u * 12u + 4u, &five, 1);
+    WriteBytes(ram, kRestrictionsAddr + 20u * 12u + 4u, &five, 1);
 
     if (out_slots_addr) *out_slots_addr = kSlotsAddr;
     if (out_history_addr) *out_history_addr = kHistoryAddr;
     if (out_extra_addr) *out_extra_addr = kExtraAddr;
     return ram;
 }
+
+class ScopedTempDir {
+public:
+    explicit ScopedTempDir(std::string_view prefix) {
+        static uint64_t seq = 0;
+        const auto ticks = static_cast<unsigned long long>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        path_ = std::filesystem::temp_directory_path() /
+                (std::string(prefix) + "_" + std::to_string(ticks) + "_" + std::to_string(++seq));
+        std::error_code ec;
+        std::filesystem::create_directories(path_, ec);
+    }
+    ~ScopedTempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path_, ec);
+    }
+    [[nodiscard]] const std::filesystem::path& path() const noexcept { return path_; }
+
+private:
+    std::filesystem::path path_;
+};
 
 template <typename Pred>
 bool PumpUntil(OnlineRescueService& svc,
@@ -230,6 +252,8 @@ void TestGuestBridgeRegion(pmdsky::Region region) {
     snap = ScanMailbox(GuestMemoryView(ram.data(), ram.size()), region);
     assert(snap.received_sos.size() == 1);
     assert(snap.received_sos[0].slot_index == 2);
+    assert(snap.received_sos[0].mail.dungeon_seed == 0x00BEEFu);
+    assert(snap.received_sos[0].mail.max_rescue_attempts == 5);
     assert(snap.free_slot_count == 29);
 
     // Apply matching A-OK for Slot 0 -> Slot 0 becomes OwnSosRevived (7), Slot 1 becomes ThankYouTemplate (5)
@@ -270,10 +294,8 @@ void TestGuestBridgeRegion(pmdsky::Region region) {
 }
 
 void TestOnlineServiceLifecycleAndPersistence() {
-    const std::filesystem::path state_path =
-        std::filesystem::temp_directory_path() / "sky_rescue_service_test_state.json";
-    std::error_code ec;
-    std::filesystem::remove(state_path, ec);
+    ScopedTempDir tmp_dir("sky_rescue_lifecycle");
+    const std::filesystem::path state_path = tmp_dir.path() / "state.json";
 
     const RescueCipherTables tables = DefaultSkyCipherTables();
 
@@ -433,15 +455,11 @@ void TestOnlineServiceLifecycleAndPersistence() {
         assert(!ui.online_enabled);
         assert(ui.active_claim_count == 1);
     }
-
-    std::filesystem::remove(state_path, ec);
 }
 
 void TestBoardPagination() {
-    const std::filesystem::path state_path =
-        std::filesystem::temp_directory_path() / "sky_rescue_pagination_test_state.json";
-    std::error_code ec;
-    std::filesystem::remove(state_path, ec);
+    ScopedTempDir tmp_dir("sky_rescue_pagination");
+    const std::filesystem::path state_path = tmp_dir.path() / "state.json";
 
     std::vector<uint8_t> ram = CreateSyntheticRam(pmdsky::Region::NA);
     uint32_t slots_addr = 0;
@@ -605,8 +623,6 @@ void TestBoardPagination() {
     assert(snap.board_has_prev);
     assert(!snap.board_has_next);
     assert(!svc.RequestNextBoardPage(&err));
-
-    std::filesystem::remove(state_path, ec);
 }
 
 void TestHttpUrlValidation() {

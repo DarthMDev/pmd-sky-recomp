@@ -40,7 +40,7 @@ index 8eab022..074d6e8 100644
          return pixels;
      }
      static std::vector<uint32_t> surface;
-@@ -2851,6 +2853,35 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -2851,6 +2853,48 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                           settings_path.string().c_str());
          }
      }
@@ -59,9 +59,22 @@ index 8eab022..074d6e8 100644
 +        bool cli_overrode_rescue = false;
 +        if (!options.rescue_endpoint.empty()) {
 +            std::string normalized;
-+            if (skyrecomp::rescue::NormalizeRescueEndpoint(options.rescue_endpoint, normalized)) {
++            std::string endpoint_err;
++            if (skyrecomp::rescue::NormalizeRescueEndpoint(options.rescue_endpoint, normalized, &endpoint_err)) {
 +                rescue_state.rescue_endpoint = std::move(normalized);
 +                cli_overrode_rescue = true;
++            } else {
++                std::fprintf(stderr,
++                             "[rescue] invalid --rescue-endpoint '%s': %s; keeping Online Rescue offline\n",
++                             options.rescue_endpoint.c_str(),
++                             endpoint_err.c_str());
++                rescue_state.rescue_online_enabled = false;
++                cli_overrode_rescue = true;
++                settings_overlay.ShowToast(
++                    "Invalid Rescue URL",
++                    "Online Rescue disabled until endpoint URL is corrected.",
++                    SDL_GetTicks(),
++                    7000);
 +            }
 +        }
 +        if (options.rescue_offline) {

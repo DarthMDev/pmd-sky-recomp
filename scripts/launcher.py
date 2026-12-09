@@ -683,11 +683,15 @@ def main() -> None:
         disable_sky_hooks = False
 
     sky_settings_file = user_dir / "sky_settings.toml"
-    launcher_settings = load_settings(settings_file)
-    rescue_endpoint = args.rescue_endpoint or launcher_settings.get("rescue_endpoint")
-    rescue_offline = bool(args.rescue_offline) or (
-        str(launcher_settings.get("rescue_offline", "")).strip().lower() in ("true", "1")
-    )
+    if disable_sky_hooks:
+        rescue_endpoint = args.rescue_endpoint
+        rescue_offline = bool(args.rescue_offline)
+    else:
+        launcher_settings = load_settings(settings_file)
+        rescue_endpoint = args.rescue_endpoint or launcher_settings.get("rescue_endpoint")
+        rescue_offline = bool(args.rescue_offline) or (
+            str(launcher_settings.get("rescue_offline", "")).strip().lower() in ("true", "1")
+        )
     mods_manifest = resolve_active_mods_manifest(
         user_dir,
         cli_manifest=args.mods_manifest,

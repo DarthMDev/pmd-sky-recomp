@@ -244,6 +244,7 @@ private:
     std::vector<RecompRuntimeUiItem> menu_items_{};
     std::array<std::string, kBindingCount * 2> binding_labels_{};
     std::string controller_preset_description_{};
+    std::string pending_claim_uuid_{};
     std::array<char, 96> rescue_status_label_{};
     std::array<char, 160> rescue_status_desc_{};
     std::array<char, 160> rescue_endpoint_desc_{};

@@ -370,7 +370,13 @@ export default {
             : 0;
 
         const id = crypto.randomUUID();
-        const ownerToken = crypto.randomUUID();
+        const providedOwnerToken =
+          typeof body.owner_token === "string" &&
+          body.owner_token.trim().length >= 8 &&
+          body.owner_token.trim().length <= 64
+            ? body.owner_token.trim()
+            : null;
+        const ownerToken = providedOwnerToken ?? crypto.randomUUID();
         const friendCode = typeof body.friend_code === "string" ? body.friend_code.slice(0, 20) : null;
 
         try {
@@ -399,6 +405,46 @@ export default {
         } catch (insertErr: unknown) {
           const msg = insertErr instanceof Error ? insertErr.message : String(insertErr);
           if (/UNIQUE constraint failed|SQLITE_CONSTRAINT/i.test(msg)) {
+            if (providedOwnerToken !== null) {
+              const existing = await env.DB.prepare(
+                `SELECT id, mail_id_hex, rescue_id, dungeon_id, floor, team_name, revives_left, owner_token, status
+                 FROM rescues
+                 WHERE status IN ('open', 'claimed')
+                   AND (sos_password = ? OR (dungeon_id = ? AND floor = ? AND mail_id_hex = ?))
+                 LIMIT 1`
+              )
+                .bind(cleanSos, sosInfo.dungeonId, sosInfo.floor, sosInfo.mailIdHex)
+                .first<{
+                  id: string;
+                  mail_id_hex: string | null;
+                  rescue_id: number;
+                  dungeon_id: number;
+                  floor: number;
+                  team_name: string;
+                  revives_left: number;
+                  owner_token: string | null;
+                  status: string;
+                }>();
+              if (existing && existing.owner_token === providedOwnerToken) {
+                return jsonResponse(
+                  {
+                    success: true,
+                    deduplicated: true,
+                    id: existing.id,
+                    mail_id_hex: existing.mail_id_hex ?? sosInfo.mailIdHex,
+                    rescue_id: existing.rescue_id,
+                    dungeon_id: existing.dungeon_id,
+                    floor: existing.floor,
+                    team_name: existing.team_name,
+                    revives_left: existing.revives_left,
+                    owner_token: existing.owner_token,
+                    status: existing.status,
+                    message: "Rescue request already posted!",
+                  },
+                  200
+                );
+              }
+            }
             return errorResponse("An active rescue with this SOS identity already exists", 409);
           }
           throw insertErr;
@@ -538,22 +584,13 @@ export default {
           const rescuerTeam = body.rescuer_team_name.slice(0, 10);
           const claimToken = crypto.randomUUID();
 
-          const res = await env.DB.prepare(
+          const updated = await env.DB.prepare(
             `UPDATE rescues
              SET status = 'claimed', rescuer_team_name = ?, claim_token = ?, claim_expires_at = ?, updated_at = ?
-             WHERE id = ? AND (status = 'open' OR (status = 'claimed' AND claim_expires_at IS NOT NULL AND claim_expires_at < ?))`
+             WHERE id = ? AND (status = 'open' OR (status = 'claimed' AND claim_expires_at IS NOT NULL AND claim_expires_at < ?))
+             RETURNING id, mail_id_hex, dungeon_id, floor, team_name, revives_left, sos_password`
           )
             .bind(rescuerTeam, claimToken, claimExpires, now, rescueId, now)
-            .run();
-
-          if (res.meta.changes === 0) {
-            return errorResponse("Rescue is already claimed or no longer available", 409);
-          }
-
-          const updated = await env.DB.prepare(
-            "SELECT id, mail_id_hex, dungeon_id, floor, team_name, revives_left, sos_password FROM rescues WHERE id = ?"
-          )
-            .bind(rescueId)
             .first<{
               id: string;
               mail_id_hex: string | null;
@@ -564,15 +601,19 @@ export default {
               sos_password: string;
             }>();
 
+          if (!updated) {
+            return errorResponse("Rescue is already claimed or no longer available", 409);
+          }
+
           return jsonResponse({
             success: true,
             id: rescueId,
-            mail_id_hex: updated?.mail_id_hex ?? null,
-            dungeon_id: updated?.dungeon_id ?? null,
-            floor: updated?.floor ?? null,
-            team_name: updated?.team_name ?? null,
-            revives_left: updated?.revives_left ?? 3,
-            sos_password: updated?.sos_password ?? null,
+            mail_id_hex: updated.mail_id_hex ?? null,
+            dungeon_id: updated.dungeon_id,
+            floor: updated.floor,
+            team_name: updated.team_name,
+            revives_left: updated.revives_left,
+            sos_password: updated.sos_password,
             status: "claimed",
             claim_token: claimToken,
             claim_expires_at: claimExpires,
@@ -789,6 +830,32 @@ export default {
             .run();
 
           if (res.meta.changes === 0) {
+            const current = await env.DB.prepare("SELECT * FROM rescues WHERE id = ?")
+              .bind(rescueId)
+              .first<{
+                status: string;
+                claim_token: string | null;
+                aok_password: string | null;
+                mail_id_hex: string | null;
+                rescue_id: number | null;
+              }>();
+            if (current && current.status === "completed") {
+              if (current.claim_token && body.claim_token !== current.claim_token) {
+                return errorResponse("Valid claim_token is required to confirm completion", 403);
+              }
+              if (current.aok_password === cleanAok) {
+                return jsonResponse({
+                  success: true,
+                  already_completed: true,
+                  id: rescueId,
+                  mail_id_hex: current.mail_id_hex ?? aokInfo.mailIdHex,
+                  rescue_id: aokInfo.rescueIdLo32,
+                  rescuer_id_hex: aokInfo.rescuerIdHex,
+                  status: "completed",
+                  message: "A-OK Mail already recorded.",
+                });
+              }
+            }
             return errorResponse("Rescue is already completed or unavailable", 409);
           }
 
