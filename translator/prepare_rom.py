@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -1638,6 +1638,12 @@ def main() -> int:
     )
     parser.add_argument("--max-function-bytes", type=int, default=8192, help="Max function chunk bytes (<=8192)")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 8, help="Parallel recompiler workers")
+    parser.add_argument(
+        "--expected-rom-sha1",
+        type=str,
+        default=None,
+        help="Fail if the ROM snapshot SHA-1 does not match this expected 40-hex digest",
+    )
 
     args = parser.parse_args()
     if not args.rom.is_file():
@@ -1652,6 +1658,14 @@ def main() -> int:
     # Read ROM once so hashing, cache directory selection, and bank extraction use the same snapshot.
     rom_snapshot = args.rom.read_bytes()
     rom_sha1 = hashlib.sha1(rom_snapshot).hexdigest()
+    if args.expected_rom_sha1:
+        expected_sha1 = args.expected_rom_sha1.strip().lower()
+        if rom_sha1 != expected_sha1:
+            print(
+                f"[prepare_rom] ERROR: ROM SHA-1 mismatch: expected {expected_sha1}, got {rom_sha1} ({args.rom})",
+                file=sys.stderr,
+            )
+            return 1
     detected_region = KNOWN_ROMS.get(rom_sha1, (args.region or "NA", ""))[0]
 
     out_dir, gen_dir = resolve_output_dirs(
@@ -1664,9 +1678,10 @@ def main() -> int:
         is_default_gen,
     )
 
+    resolved_out = out_dir.resolve()
+    resolved_gen = gen_dir.resolve()
+
     if args.compile:
-        resolved_out = out_dir.resolve()
-        resolved_gen = gen_dir.resolve()
         if (
             resolved_out == resolved_gen
             or resolved_out.is_relative_to(resolved_gen)
@@ -1684,8 +1699,16 @@ def main() -> int:
             )
             return 1
 
-    out_lock_path = out_dir.parent / f".{out_dir.name}.lock"
-    with _exclusive_dir_lock(out_lock_path):
+    out_lock_path = resolved_out.parent / f".{resolved_out.name}.lock"
+    gen_lock_path = resolved_gen.parent / f".{resolved_gen.name}.lock"
+    locks_to_acquire = [out_lock_path]
+    if args.compile:
+        locks_to_acquire.append(gen_lock_path)
+    locks_to_acquire = sorted(set(locks_to_acquire), key=lambda p: str(p))
+
+    with ExitStack() as lock_stack:
+        for lp in locks_to_acquire:
+            lock_stack.enter_context(_exclusive_dir_lock(lp))
         sha1, region, banks = prepare_rom(
             args.rom,
             args.symbols_dir,
@@ -1820,24 +1843,22 @@ def main() -> int:
             }
             _atomic_write_text(staging_dir / "profile.json", json.dumps(profile_doc, indent=2) + "\n")
 
-            gen_lock_path = gen_dir.parent / f".{gen_dir.name}.lock"
-            with _exclusive_dir_lock(gen_lock_path):
-                if not _is_recognized_bank_output_dir(gen_dir):
-                    raise RuntimeError(f"Refusing to overwrite unrecognized non-empty --gen-dir: {gen_dir}")
-                backup_dir: Optional[Path] = None
-                if gen_dir.exists():
-                    backup_dir = gen_dir.parent / f".{gen_dir.name}.bak.{os.getpid()}"
-                    if backup_dir.exists():
-                        shutil.rmtree(backup_dir)
-                    os.replace(gen_dir, backup_dir)
-                try:
-                    os.replace(staging_dir, gen_dir)
-                except Exception:
-                    if backup_dir is not None and backup_dir.exists() and not gen_dir.exists():
-                        os.replace(backup_dir, gen_dir)
-                    raise
-                if backup_dir is not None and backup_dir.exists():
-                    shutil.rmtree(backup_dir, ignore_errors=True)
+            if not _is_recognized_bank_output_dir(resolved_gen):
+                raise RuntimeError(f"Refusing to overwrite unrecognized non-empty --gen-dir: {resolved_gen}")
+            backup_dir: Optional[Path] = None
+            if resolved_gen.exists():
+                backup_dir = resolved_gen.parent / f".{resolved_gen.name}.bak.{os.getpid()}"
+                if backup_dir.exists():
+                    shutil.rmtree(backup_dir)
+                os.replace(resolved_gen, backup_dir)
+            try:
+                os.replace(staging_dir, resolved_gen)
+            except Exception:
+                if backup_dir is not None and backup_dir.exists() and not resolved_gen.exists():
+                    os.replace(backup_dir, resolved_gen)
+                raise
+            if backup_dir is not None and backup_dir.exists():
+                shutil.rmtree(backup_dir, ignore_errors=True)
 
     print(f"[prepare_rom] SUCCESS: All {len(banks)} banks processed cleanly!")
     return 0

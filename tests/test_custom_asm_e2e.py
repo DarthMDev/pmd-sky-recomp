@@ -744,17 +744,26 @@ class TestCustomAsmProfilesE2E(unittest.TestCase):
             self.assertEqual(parse_regs(r1_mod.stderr), (0x4D350713, 0x11223344))
 
     def test_compiled_custom_bank_runner_registers_and_executes_v1(self) -> None:
+        is_ci = bool(os.environ.get("GITHUB_ACTIONS") or os.environ.get("CI"))
         recompiler = resolve_recompiler_path()
         if recompiler is None or not recompiler.is_file():
+            if is_ci or EXPLICIT_RECOMPILER_PATH is not None:
+                self.fail("nds_recompile binary not built or missing")
             raise unittest.SkipTest("nds_recompile binary not built yet")
         if not (REPO_ROOT / "build" / "generated_bios" / "arm9_bios.c").is_file():
+            if is_ci:
+                self.fail("FreeBIOS generated sources not present in CI")
             raise unittest.SkipTest("FreeBIOS generated sources not present")
         sdl3_sdk: Optional[Path] = None
-        if sys.platform == "win32":
-            env_sdk = os.environ.get("SKY_SDL3_SDK")
-            if not env_sdk or not Path(env_sdk).is_dir():
-                raise unittest.SkipTest("SKY_SDL3_SDK not set on Windows")
-            sdl3_sdk = Path(env_sdk).resolve()
+        env_sdk = os.environ.get("SKY_SDL3_SDK")
+        if env_sdk:
+            sdk_path = Path(env_sdk).resolve()
+            self.assertTrue(sdk_path.is_dir(), f"SKY_SDL3_SDK directory does not exist: {sdk_path}")
+            sdl3_sdk = sdk_path
+        elif sys.platform == "win32":
+            if is_ci:
+                self.fail("SKY_SDL3_SDK must be set on Windows CI")
+            raise unittest.SkipTest("SKY_SDL3_SDK not set on Windows")
 
         rom_v1 = build_custom_asm_synthetic_rom(0x11223344, 0x20)
         v1_sha1 = hashlib.sha1(rom_v1).hexdigest()

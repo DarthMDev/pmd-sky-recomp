@@ -269,7 +269,8 @@ public static class CustomAsmProfileService
         }
 
         return results.Values
-            .OrderByDescending(p => p.IsRunnerAvailable)
+            .OrderByDescending(p => p.IsRunnerAvailable && IsTrustedRunnerPath(p.RunnerPath, baseDirOverride))
+            .ThenByDescending(p => p.IsRunnerAvailable)
             .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
@@ -513,6 +514,10 @@ public static class CustomAsmProfileService
             }
         }
 
+        var expectedProfileId = $"custom_{(normalizedRegion == "EU" ? "eu" : "us")}_{romInfo.Sha1[..12]}";
+        var builtProfilePath = Path.Combine(targetProfilesDir, expectedProfileId, "profile.json");
+        var invocationProfilePath = Path.Combine(Path.GetTempPath(), $"skyrecompiled-profile-{Guid.NewGuid():N}.json");
+
         var psi = new ProcessStartInfo
         {
             FileName = pythonExe,
@@ -529,6 +534,10 @@ public static class CustomAsmProfileService
         psi.ArgumentList.Add(normalizedRegion);
         psi.ArgumentList.Add("--profiles-dir");
         psi.ArgumentList.Add(targetProfilesDir);
+        psi.ArgumentList.Add("--expected-rom-sha1");
+        psi.ArgumentList.Add(romInfo.Sha1);
+        psi.ArgumentList.Add("--profile-out");
+        psi.ArgumentList.Add(invocationProfilePath);
         if (windowsSdl3Sdk != null)
         {
             psi.ArgumentList.Add("--sdl3-sdk");
@@ -540,48 +549,70 @@ public static class CustomAsmProfileService
             psi.ArgumentList.Add(profileName.Trim());
         }
 
-        using var proc = Process.Start(psi);
-        if (proc == null)
-            return new CustomAsmBuildResult(false, null, "Failed to start scripts/build.py process.");
+        try
+        {
+            using var proc = Process.Start(psi);
+            if (proc == null)
+                return new CustomAsmBuildResult(false, null, "Failed to start scripts/build.py process.");
 
-        using var reg = ct.Register(() =>
+            using var reg = ct.Register(() =>
+            {
+                try
+                {
+                    if (!proc.HasExited)
+                        proc.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                    // Ignore kill races
+                }
+            });
+
+            proc.OutputDataReceived += (_, e) => { if (e.Data != null) onLogLine?.Invoke(e.Data); };
+            proc.ErrorDataReceived += (_, e) => { if (e.Data != null) onLogLine?.Invoke(e.Data); };
+            proc.BeginOutputReadLine();
+            proc.BeginErrorReadLine();
+
+            await proc.WaitForExitAsync(ct);
+            if (proc.ExitCode != 0)
+            {
+                return new CustomAsmBuildResult(
+                    false,
+                    null,
+                    $"Custom ASM build failed with exit code {proc.ExitCode}. Inspect Saves & Logs for compiler/validator output.");
+            }
+
+            if (!TryLoadProfile(invocationProfilePath, out var loaded, out _) ||
+                loaded == null ||
+                !loaded.IsRunnerAvailable ||
+                !IsTrustedRunnerPath(loaded.RunnerPath) ||
+                !loaded.ProfileId.Equals(expectedProfileId, StringComparison.OrdinalIgnoreCase) ||
+                !loaded.RomSha1.Equals(romInfo.Sha1, StringComparison.OrdinalIgnoreCase) ||
+                !loaded.Region.Equals(normalizedRegion, StringComparison.OrdinalIgnoreCase))
+            {
+                return new CustomAsmBuildResult(
+                    false,
+                    null,
+                    "Custom ASM build finished, but the resulting profile.json or runner binary could not be verified.");
+            }
+
+            var resolvedLoaded = File.Exists(builtProfilePath)
+                ? loaded with { ProfileJsonPath = builtProfilePath }
+                : loaded;
+            return new CustomAsmBuildResult(true, resolvedLoaded, $"Built custom ASM profile '{resolvedLoaded.Name}'.");
+        }
+        finally
         {
             try
             {
-                if (!proc.HasExited)
-                    proc.Kill(entireProcessTree: true);
+                if (File.Exists(invocationProfilePath))
+                    File.Delete(invocationProfilePath);
             }
             catch
             {
-                // Ignore kill races
+                // Ignore temp cleanup failure
             }
-        });
-
-        proc.OutputDataReceived += (_, e) => { if (e.Data != null) onLogLine?.Invoke(e.Data); };
-        proc.ErrorDataReceived += (_, e) => { if (e.Data != null) onLogLine?.Invoke(e.Data); };
-        proc.BeginOutputReadLine();
-        proc.BeginErrorReadLine();
-
-        await proc.WaitForExitAsync(ct);
-        if (proc.ExitCode != 0)
-        {
-            return new CustomAsmBuildResult(
-                false,
-                null,
-                $"Custom ASM build failed with exit code {proc.ExitCode}. Inspect Saves & Logs for compiler/validator output.");
         }
-
-        var expectedProfileId = $"custom_{(normalizedRegion == "EU" ? "eu" : "us")}_{romInfo.Sha1[..12]}";
-        var builtProfilePath = Path.Combine(targetProfilesDir, expectedProfileId, "profile.json");
-        if (!TryLoadProfile(builtProfilePath, out var loaded, out _) || loaded == null || !loaded.IsRunnerAvailable)
-        {
-            return new CustomAsmBuildResult(
-                false,
-                null,
-                "Custom ASM build finished, but the resulting profile.json or runner binary could not be verified.");
-        }
-
-        return new CustomAsmBuildResult(true, loaded, $"Built custom ASM profile '{loaded.Name}'.");
     }
 
     private static string? LocateWindowsSdl3Sdk(string repoRoot)
