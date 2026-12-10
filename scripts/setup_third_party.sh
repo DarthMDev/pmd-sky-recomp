@@ -108,7 +108,8 @@ apply_patches() (
     fi
     patches+=(ndsrecomp-sky-metal.patch ndsrecomp-sky-camera-interpolation.patch
               ndsrecomp-sky-entity-interpolation.patch ndsrecomp-sky-ground-interpolation.patch
-              ndsrecomp-sky-nitrofs-mods.patch ndsrecomp-sky-custom-asm.patch)
+              ndsrecomp-sky-nitrofs-mods.patch ndsrecomp-sky-custom-asm.patch
+              ndsrecomp-sky-online-rescue.patch)
 
     stage="$(mktemp -d)"
     trap 'rm -rf -- "${stage}"' EXIT

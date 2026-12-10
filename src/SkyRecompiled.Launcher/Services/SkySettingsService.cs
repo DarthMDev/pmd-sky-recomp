@@ -243,7 +243,37 @@ public static class SkySettingsService
         return sb.ToString();
     }
 
-    public static void SaveAtomic(SkyRuntimeSettings settings, string? path = null)
+    private static string? ExtractRescueSection(string tomlText)
+    {
+        var sb = new StringBuilder();
+        var inRescue = false;
+        foreach (var rawLine in tomlText.Split('\n'))
+        {
+            var line = rawLine.TrimEnd('\r');
+            var trimmed = StripTomlComment(line).Trim();
+            if (trimmed.StartsWith('['))
+            {
+                if (trimmed == "[rescue]")
+                {
+                    inRescue = true;
+                    sb.Append(line).Append('\n');
+                    continue;
+                }
+                if (inRescue)
+                    break;
+            }
+            else if (inRescue)
+            {
+                sb.Append(line).Append('\n');
+            }
+        }
+        return inRescue ? sb.ToString().TrimEnd('\n') + "\n" : null;
+    }
+
+    public static void SaveAtomic(
+        SkyRuntimeSettings settings,
+        string? path = null,
+        bool preserveRescueSection = true)
     {
         var targetPath = path ?? RomPreparationService.GetSkySettingsPath();
         var dir = Path.GetDirectoryName(targetPath);
@@ -251,6 +281,15 @@ public static class SkySettingsService
             Directory.CreateDirectory(dir);
 
         var content = Serialize(settings);
+        if (preserveRescueSection && File.Exists(targetPath))
+        {
+            var existing = File.ReadAllText(targetPath, Encoding.UTF8);
+            var rescueSection = ExtractRescueSection(existing);
+            if (!string.IsNullOrEmpty(rescueSection))
+            {
+                content = content.TrimEnd('\n') + "\n\n" + rescueSection;
+            }
+        }
         var tmpPath = Path.Combine(dir ?? ".", $".{Path.GetFileName(targetPath)}.{Guid.NewGuid():N}.tmp");
         try
         {

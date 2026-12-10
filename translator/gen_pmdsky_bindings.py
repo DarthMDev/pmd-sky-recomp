@@ -74,6 +74,11 @@ TARGET_SYMBOLS = [
     # Wonder Mail S & Rescue Tables
     "WONDER_MAIL_BITS_MAP",
     "WONDER_MAIL_BITS_SWAP",
+    "ARM9_UNKNOWN_TABLE__NA_209E12C",
+    "WONDER_MAIL_ENCRYPTION_TABLE",
+    "GetSosMailCount",
+    "GetMaxRescueAttempts",
+    "TEAM_NAME",
 ]
 
 

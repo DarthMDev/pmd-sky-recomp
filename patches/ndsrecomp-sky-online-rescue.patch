@@ -1,0 +1,267 @@
+diff --git a/runner/src/bus.cpp b/runner/src/bus.cpp
+index d9e6d41..5b7d3a8 100644
+--- a/runner/src/bus.cpp
++++ b/runner/src/bus.cpp
+@@ -630,6 +630,13 @@ void bus_dump_access_ring(uint32_t max_entries) {
+     }
+ }
+ 
++bool bus_get_writable_main_ram(uint8_t** ptr_out, uint32_t* len_out) {
++    if (!ptr_out || !len_out) return false;
++    *ptr_out = g_main_ram.data();
++    *len_out = static_cast<uint32_t>(g_main_ram.size());
++    return true;
++}
++
+ bool bus_get_region(const char* name, BusRegion* out) {
+     if (!name || !out) return false;
+     if (std::strcmp(name, "mainram") == 0) {
+diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
+index 8eab022..074d6e8 100644
+--- a/runner/src/frontend.cpp
++++ b/runner/src/frontend.cpp
+@@ -217,6 +217,7 @@ void observe_top_black_bands(const uint32_t* pixels, uint64_t frame,
+ 
+ #include "ui/guest_ui_state.hpp"
+ #include "ui/settings_overlay.hpp"
++#include "rescue/online_rescue_service.hpp"
+ #include "camera/dungeon_entities.hpp"
+ #include "ui/remaster_hud.hpp"
+ #if defined(SKY_HAVE_METAL_HD)
+@@ -1288,8 +1289,9 @@ const uint32_t* runtime_menu_overlay(RecompRuntimeUi* ui,
+                                      const uint32_t* pixels,
+                                      int width,
+                                      int height) {
+-    if (!ui || !recomp_runtime_ui_is_open(ui) || !pixels ||
+-        width <= 0 || height <= 0) {
++    if (!ui ||
++        (!recomp_runtime_ui_is_open(ui) && !recomp_runtime_ui_toast_visible(ui)) ||
++        !pixels || width <= 0 || height <= 0) {
+         return pixels;
+     }
+     static std::vector<uint32_t> surface;
+@@ -2851,6 +2853,48 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+                          settings_path.string().c_str());
+         }
+     }
++    skyrecomp::pmdsky::Region hud_region = skyrecomp::pmdsky::Region::NA;
++    const std::string& hud_rom_sha1 = !options.title_rom_sha1.empty()
++        ? options.title_rom_sha1
++        : !options.savestate_rom_sha1.empty()
++            ? options.savestate_rom_sha1
++            : options.expected_rom_sha1;
++    if (hud_rom_sha1 == "c838a5adf1ed32d2da8454976e5b1a1aa189c139") {
++        hud_region = skyrecomp::pmdsky::Region::EU;
++    }
++    skyrecomp::rescue::OnlineRescueService rescue_service;
++    {
++        auto rescue_state = settings_overlay.GetState();
++        bool cli_overrode_rescue = false;
++        if (!options.rescue_endpoint.empty()) {
++            std::string normalized;
++            std::string endpoint_err;
++            if (skyrecomp::rescue::NormalizeRescueEndpoint(options.rescue_endpoint, normalized, &endpoint_err)) {
++                rescue_state.rescue_endpoint = std::move(normalized);
++                cli_overrode_rescue = true;
++            } else {
++                std::fprintf(stderr,
++                             "[rescue] invalid --rescue-endpoint '%s': %s; keeping Online Rescue offline\n",
++                             options.rescue_endpoint.c_str(),
++                             endpoint_err.c_str());
++                rescue_state.rescue_online_enabled = false;
++                cli_overrode_rescue = true;
++                settings_overlay.ShowToast(
++                    "Invalid Rescue URL",
++                    "Online Rescue disabled until endpoint URL is corrected.",
++                    SDL_GetTicks(),
++                    7000);
++            }
++        }
++        if (options.rescue_offline) {
++            rescue_state.rescue_online_enabled = false;
++            cli_overrode_rescue = true;
++        }
++        if (cli_overrode_rescue) {
++            settings_overlay.SetState(rescue_state);
++        }
++    }
++    const std::filesystem::path rescue_state_file(options.rescue_state_path);
+     settings_overlay.BindRuntimeConsumers({
+         .on_audio_settings_changed =
+             [&audio_queue](int volume, bool muted) {
+@@ -2867,6 +2898,37 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+             [&options](const skyrecomp::ui::BindingArray& bindings) {
+                 options.keyboard_bindings = bindings;
+             },
++        .rescue_service = pmd_sky_rom ? &rescue_service : nullptr,
++        .region = hud_region,
++        .get_writable_main_ram = [&]() -> std::pair<uint8_t*, size_t> {
++            uint8_t* ptr = nullptr;
++            uint32_t len = 0;
++            if (!pmd_sky_rom || !bus_get_writable_main_ram(&ptr, &len)) {
++                return {nullptr, 0};
++            }
++            return {ptr, static_cast<size_t>(len)};
++        },
++        .on_copy_clipboard = [](std::string_view text) {
++            std::string tmp(text);
++            SDL_SetClipboardText(tmp.c_str());
++        },
++        .get_clipboard_text = []() -> std::string {
++            char* clip = SDL_GetClipboardText();
++            if (!clip) return {};
++            std::string out(clip);
++            SDL_free(clip);
++            return out;
++        },
++        .on_rescue_settings_changed =
++            [&](bool online_enabled, bool auto_sync, const std::string& endpoint) {
++                if (!pmd_sky_rom) return;
++                const bool eff_online = online_enabled && !options.rescue_offline;
++                std::string err;
++                if (!rescue_service.Configure(
++                        endpoint, eff_online, auto_sync, rescue_state_file, &err)) {
++                    std::fprintf(stderr, "[rescue] configure failed: %s\n", err.c_str());
++                }
++            },
+         .config_file_path = settings_path,
+     });
+     apply_sky_shader_filter(
+@@ -2880,15 +2942,6 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+     if (presentation.single_screen) {
+         apply_single_screen_presentation(presentation, true);
+     }
+-    skyrecomp::pmdsky::Region hud_region = skyrecomp::pmdsky::Region::NA;
+-    const std::string& hud_rom_sha1 = !options.title_rom_sha1.empty()
+-        ? options.title_rom_sha1
+-        : !options.savestate_rom_sha1.empty()
+-            ? options.savestate_rom_sha1
+-            : options.expected_rom_sha1;
+-    if (hud_rom_sha1 == "c838a5adf1ed32d2da8454976e5b1a1aa189c139") {
+-        hud_region = skyrecomp::pmdsky::Region::EU;
+-    }
+     skyrecomp::shaders::WeatherShaderPipeline weather_pipeline(
+         hud_region, skyrecomp::shaders::ShaderFilterPreset::Nearest, true);
+     if (!presentation.gl_top) {
+@@ -3720,6 +3773,12 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+                     finish_runtime_menu_input(was_open);
+                     continue;
+                 }
++                if (pmd_sky_rom && key_down && !event.key.repeat &&
++                    scancode == SDL_SCANCODE_F2 && !sdl_event_shift(event)) {
++                    settings_overlay.OpenOnlineRescueSection();
++                    finish_runtime_menu_input(was_open);
++                    continue;
++                }
+                 RecompRuntimeUiInput menu_input{};
+                 const bool known = runtime_menu_key_input(
+                     scancode, &menu_input);
+@@ -4545,6 +4604,26 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+         // Quit/control requests are resolved while the producer is joined.
+         // Never start another guest transaction after SDL_QUIT/window close.
+         if (!running) break;
++        {
++            const uint64_t rescue_now_ms = static_cast<uint64_t>(SDL_GetTicks());
++            if (pmd_sky_rom) {
++                uint8_t* ram_ptr = nullptr;
++                uint32_t ram_len = 0;
++                if (bus_get_writable_main_ram(&ram_ptr, &ram_len)) {
++                    rescue_service.Tick(
++                        ram_ptr, static_cast<size_t>(ram_len), hud_region, rescue_now_ms);
++                }
++                std::string toast_title;
++                std::string toast_body;
++                while (rescue_service.PopToast(toast_title, toast_body)) {
++                    settings_overlay.ShowToast(toast_title, toast_body, rescue_now_ms, 5000);
++                }
++                if (settings_overlay.IsVisible()) {
++                    settings_overlay.RefreshRescueUi();
++                }
++            }
++            settings_overlay.UpdateToast(rescue_now_ms);
++        }
+         set_sky_culling_width(nds_gpu3d_output_width());
+         const bool sky_midpoints_enabled = pmd_sky_rom && !cpu_handoff &&
+             interpolation_active && !turbo_active &&
+diff --git a/runner/src/frontend.h b/runner/src/frontend.h
+index 2596ac5..dfd1f09 100644
+--- a/runner/src/frontend.h
++++ b/runner/src/frontend.h
+@@ -322,6 +322,9 @@ struct NdsFrontendOptions {
+     std::string savestate_rom_sha1;
+     std::string title_rom_sha1;
+     bool disable_sky_hooks = false;
++    std::string rescue_endpoint;
++    bool rescue_offline = false;
++    std::string rescue_state_path;
+     // Optional launcher-owned settings file. Runtime-only menu changes update
+     // the existing key/value file when the launcher passes this path.
+     std::string runtime_settings_path;
+diff --git a/runner/src/main.cpp b/runner/src/main.cpp
+index 4592c18..0fcfc63 100644
+--- a/runner/src/main.cpp
++++ b/runner/src/main.cpp
+@@ -447,6 +447,9 @@ int main(int argc, char** argv) {
+     std::string cli_mods_manifest;
+     std::string cli_mods_dir;
+     bool cli_disable_sky_hooks = false;
++    std::string cli_rescue_endpoint;
++    bool cli_rescue_offline = false;
++    std::string cli_rescue_state_path;
+     // beads-yjp.28: where the Tier-3 coverage manifest lands. Empty means
+     // "derive it" (next to the save, else next to the ROM). Written on every
+     // exit path, with no flag required, so a player's ordinary session yields
+@@ -547,6 +550,12 @@ int main(int argc, char** argv) {
+             cli_mods_dir = argv[++i];
+         } else if (a == "--disable-sky-hooks") {
+             cli_disable_sky_hooks = true;
++        } else if (a == "--rescue-endpoint" && i + 1 < argc) {
++            cli_rescue_endpoint = argv[++i];
++        } else if (a == "--rescue-offline") {
++            cli_rescue_offline = true;
++        } else if (a == "--rescue-state-path" && i + 1 < argc) {
++            cli_rescue_state_path = argv[++i];
+         } else if (a == "--coverage-manifest" && i + 1 < argc) {
+             cli_coverage_manifest = argv[++i];
+         } else if (a == "--no-coverage-manifest") {
+@@ -732,6 +741,7 @@ int main(int argc, char** argv) {
+                 "[--runtime-settings-path FILE] "
+                 "[--mods-manifest FILE|--mods-dir DIR] "
+                 "[--disable-sky-hooks] "
++                "[--rescue-endpoint URL] [--rescue-offline] [--rescue-state-path FILE] "
+                 "[--coverage-manifest out.json|--no-coverage-manifest] "
+                 "[--firmware-path firmware.bin] "
+                 "[--firmware-state-path mutable-firmware.bin] "
+@@ -1853,6 +1863,8 @@ int main(int argc, char** argv) {
+     }
+     frontend_options.title_rom_sha1 = rom_sha1;
+     frontend_options.disable_sky_hooks = cli_disable_sky_hooks;
++    frontend_options.rescue_endpoint = cli_rescue_endpoint;
++    frontend_options.rescue_offline = cli_rescue_offline;
+     const bool sky_clean_rom =
+         rom_sha1 == "5fa96ca8d8dd6405d6cd2bad73ed68bc73a9d152" ||
+         rom_sha1 == "c838a5adf1ed32d2da8454976e5b1a1aa189c139";
+@@ -1887,6 +1899,11 @@ int main(int argc, char** argv) {
+             save_path = derived.string();
+         }
+     }
++    if (!cli_rescue_state_path.empty()) {
++        frontend_options.rescue_state_path = cli_rescue_state_path;
++    } else if (!save_path.empty()) {
++        frontend_options.rescue_state_path = save_path + ".rescue.json";
++    }
+     const std::string rom_name =
+         rom_path.empty()
+             ? std::string()
+diff --git a/runner/src/state.h b/runner/src/state.h
+index a427282..2f57f32 100644
+--- a/runner/src/state.h
++++ b/runner/src/state.h
+@@ -130,6 +130,7 @@ struct BusRegion {
+     uint32_t len;
+ };
+ bool bus_get_region(const char* name, BusRegion* out);
++bool bus_get_writable_main_ram(uint8_t** ptr_out, uint32_t* len_out);
+ uint8_t bus_debug_read8(int cpu, uint32_t addr);
+ // ARM7-owned hardware bus masters (currently the SPU fetch/capture engines)
+ // access memory outside a guest instruction. These helpers select the ARM7

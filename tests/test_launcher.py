@@ -154,6 +154,22 @@ class TestLauncher(unittest.TestCase):
             )
             self.assertEqual(custom_cmd[-3:], ["--mods-manifest", str(manifest), "--disable-sky-hooks"])
 
+            rescue_cmd = launcher.build_runner_command(
+                Path("/bin/nds_runner"),
+                Path("/cfg/game.toml"),
+                user_dir / "console",
+                "/roms/sky.nds",
+                user_dir / "saves" / "pmdsky.sav",
+                user_dir / "savestates",
+                user_dir / "sky_settings.toml",
+                rescue_endpoint="https://rescue.example",
+                rescue_offline=True,
+            )
+            self.assertEqual(
+                rescue_cmd[-3:],
+                ["--rescue-endpoint", "https://rescue.example", "--rescue-offline"],
+            )
+
     def test_load_custom_profile_validation_and_mismatch_rejection(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

@@ -550,6 +550,8 @@ def build_runner_command(
     sky_settings_file: Path,
     mods_manifest: Optional[Path] = None,
     disable_sky_hooks: bool = False,
+    rescue_endpoint: Optional[str] = None,
+    rescue_offline: bool = False,
 ) -> list[str]:
     cmd = [
         str(runner_bin),
@@ -566,6 +568,10 @@ def build_runner_command(
         cmd.extend(["--mods-manifest", str(mods_manifest)])
     if disable_sky_hooks:
         cmd.append("--disable-sky-hooks")
+    if rescue_endpoint and rescue_endpoint.strip():
+        cmd.extend(["--rescue-endpoint", rescue_endpoint.strip()])
+    if rescue_offline:
+        cmd.append("--rescue-offline")
     return cmd
 
 
@@ -581,6 +587,8 @@ def main() -> None:
         default=None,
         help="Explicit path to a Custom ASM profile.json manifest (authorizes executing the profile's runner_path)",
     )
+    parser.add_argument("--rescue-endpoint", type=str, default=None, help="Override Pelipper Online Rescue Board URL")
+    parser.add_argument("--rescue-offline", action="store_true", help="Disable online rescue network requests")
     parser.add_argument("--check-runner", action="store_true", help="Verify that nds_runner locates and starts with --help")
     args = parser.parse_args()
 
@@ -675,6 +683,16 @@ def main() -> None:
         disable_sky_hooks = False
 
     sky_settings_file = user_dir / "sky_settings.toml"
+    cli_rescue_endpoint = (args.rescue_endpoint or "").strip() or None
+    if disable_sky_hooks:
+        rescue_endpoint = cli_rescue_endpoint
+        rescue_offline = bool(args.rescue_offline)
+    else:
+        launcher_settings = load_settings(settings_file)
+        rescue_endpoint = cli_rescue_endpoint or launcher_settings.get("rescue_endpoint")
+        rescue_offline = bool(args.rescue_offline) or (
+            str(launcher_settings.get("rescue_offline", "")).strip().lower() in ("true", "1")
+        )
     mods_manifest = resolve_active_mods_manifest(
         user_dir,
         cli_manifest=args.mods_manifest,
@@ -691,6 +709,8 @@ def main() -> None:
         sky_settings_file,
         mods_manifest=mods_manifest,
         disable_sky_hooks=disable_sky_hooks,
+        rescue_endpoint=rescue_endpoint,
+        rescue_offline=rescue_offline,
     )
 
     log_path = user_dir / "nds_runner.log"

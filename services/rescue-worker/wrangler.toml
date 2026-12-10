@@ -11,3 +11,4 @@ database_id = "dcad7e7e-be7c-4cf6-b28c-9d4302e1538d"
 [vars]
 ENVIRONMENT = "production"
 MAX_CLAIM_DURATION_HOURS = 24
+MAX_OPEN_DURATION_HOURS = 168

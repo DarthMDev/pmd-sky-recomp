@@ -1,7 +1,9 @@
 #include "settings_overlay.hpp"
+#include "../rescue/dungeon_names.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -15,6 +17,10 @@ constexpr const char* kSectionVideo = "Video";
 constexpr const char* kSectionController = "Controller";
 constexpr const char* kSectionKeyboard = "Keyboard";
 constexpr const char* kSectionSystem = "System";
+constexpr const char* kSectionRescue = "Online Rescue";
+constexpr const char* kSectionRescueBoard = "Online Rescue/Open Board";
+constexpr const char* kSectionRescueManual = "Online Rescue/Manual Password";
+constexpr const char* kSectionRescueSettings = "Online Rescue/Settings";
 
 constexpr const char* kKeyAspectRatio = "sky.aspect_ratio";
 constexpr const char* kKeyHudLayout = "sky.hud_layout";
@@ -28,6 +34,71 @@ constexpr const char* kKeyControllerPresetPage = "sky.controller_preset_page";
 constexpr const char* kKeyResetController = "sky.pad.reset";
 constexpr const char* kKeyResetKeyboard = "sky.key.reset";
 constexpr const char* kKeyResume = RECOMP_RUNTIME_UI_KEY_RESUME;
+
+constexpr const char* kKeyRescuePostSos = "sky.rescue.my_sos";
+constexpr const char* kKeyRescueApplyAok = "sky.rescue.apply_aok";
+constexpr const char* kKeyRescueUploadAok = "sky.rescue.upload_aok";
+constexpr const char* kKeyRescueSendThankYou = "sky.rescue.send_ty";
+constexpr const char* kKeyRescueCancelSos = "sky.rescue.cancel_sos";
+constexpr const char* kKeyRescueBoardRefresh = "sky.rescue.board_refresh";
+constexpr const char* kKeyRescueBoardPrev = "sky.rescue.board_prev";
+constexpr const char* kKeyRescueBoardNext = "sky.rescue.board_next";
+constexpr const char* kKeyRescuePastePassword = "sky.rescue.paste_password";
+constexpr const char* kKeyRescueCopyPassword = "sky.rescue.copy_password";
+constexpr const char* kKeyRescueOnlineEnabled = "sky.rescue.online_enabled";
+constexpr const char* kKeyRescueAutoSync = "sky.rescue.auto_sync";
+constexpr const char* kKeyRescuePasteEndpoint = "sky.rescue.paste_endpoint";
+constexpr const char* kKeyRescueResetEndpoint = "sky.rescue.reset_endpoint";
+
+constexpr std::array<const char*, rescue::kMaxBoardEntries> kRescueBoardKeys = {
+    "sky.rescue.board.0", "sky.rescue.board.1", "sky.rescue.board.2", "sky.rescue.board.3",
+    "sky.rescue.board.4", "sky.rescue.board.5", "sky.rescue.board.6", "sky.rescue.board.7",
+};
+
+constexpr RecompRuntimeUiItem MakeActionItem(const char* key,
+                                             const char* section,
+                                             const char* label,
+                                             const char* description) {
+    return RecompRuntimeUiItem{
+        .key = key,
+        .section = section,
+        .label = label,
+        .description = description,
+        .type = RECOMP_RUNTIME_UI_ACTION,
+        .minimum = 0,
+        .maximum = 0,
+        .step = 0,
+        .choices = nullptr,
+        .choice_count = 0,
+        .choice_values = nullptr,
+    };
+}
+
+constexpr RecompRuntimeUiItem MakeBoolItem(const char* key,
+                                           const char* section,
+                                           const char* label,
+                                           const char* description) {
+    return RecompRuntimeUiItem{
+        .key = key,
+        .section = section,
+        .label = label,
+        .description = description,
+        .type = RECOMP_RUNTIME_UI_BOOL,
+        .minimum = 0,
+        .maximum = 1,
+        .step = 1,
+        .choices = nullptr,
+        .choice_count = 0,
+        .choice_values = nullptr,
+    };
+}
+
+int RescueBoardSlotForKey(std::string_view key) noexcept {
+    for (size_t i = 0; i < kRescueBoardKeys.size(); ++i) {
+        if (key == kRescueBoardKeys[i]) return static_cast<int>(i);
+    }
+    return -1;
+}
 
 constexpr const char* const kAspectChoices[] = {
     "4:3 (256x192)",
@@ -332,6 +403,56 @@ constexpr RecompRuntimeUiItem kMenuItems[] = {
         .choice_count = 0,
         .choice_values = nullptr,
     },
+    MakeActionItem(kKeyRescuePostSos, kSectionRescue,
+                   "Post My SOS Mail",
+                   "Upload your fainted SOS Mail to the Pelipper Online Rescue Board."),
+    MakeActionItem(kKeyRescueApplyAok, kSectionRescue,
+                   "Receive A-OK & Revive",
+                   "Inject received online A-OK Mail into your save so you can continue."),
+    MakeActionItem(kKeyRescueUploadAok, kSectionRescue,
+                   "Upload Completed A-OK",
+                   "Send a cleared rescue's A-OK completion back to the requester."),
+    MakeActionItem(kKeyRescueSendThankYou, kSectionRescue,
+                   "Send Thank-You Mail",
+                   "Deliver your outgoing Slot 1 Thank-You Mail to your rescuer."),
+    MakeActionItem(kKeyRescueCancelSos, kSectionRescue,
+                   "Cancel My Online SOS",
+                   "Remove your pending SOS listing from the Pelipper Board."),
+    MakeActionItem(kKeyRescueBoardRefresh, kSectionRescueBoard,
+                   "Refresh Board",
+                   "Fetch the latest open SOS rescue requests from the board."),
+    MakeActionItem(kKeyRescueBoardPrev, kSectionRescueBoard,
+                   "< Previous Page",
+                   "Go to the previous page of open SOS rescue requests."),
+    MakeActionItem(kKeyRescueBoardNext, kSectionRescueBoard,
+                   "Next Page >",
+                   "Go to the next page of open SOS rescue requests."),
+    MakeActionItem(kRescueBoardKeys[0], kSectionRescueBoard, "-- Empty Slot --", "Use Refresh Board to load open SOS requests."),
+    MakeActionItem(kRescueBoardKeys[1], kSectionRescueBoard, "-- Empty Slot --", "Use Refresh Board to load open SOS requests."),
+    MakeActionItem(kRescueBoardKeys[2], kSectionRescueBoard, "-- Empty Slot --", "Use Refresh Board to load open SOS requests."),
+    MakeActionItem(kRescueBoardKeys[3], kSectionRescueBoard, "-- Empty Slot --", "Use Refresh Board to load open SOS requests."),
+    MakeActionItem(kRescueBoardKeys[4], kSectionRescueBoard, "-- Empty Slot --", "Use Refresh Board to load open SOS requests."),
+    MakeActionItem(kRescueBoardKeys[5], kSectionRescueBoard, "-- Empty Slot --", "Use Refresh Board to load open SOS requests."),
+    MakeActionItem(kRescueBoardKeys[6], kSectionRescueBoard, "-- Empty Slot --", "Use Refresh Board to load open SOS requests."),
+    MakeActionItem(kRescueBoardKeys[7], kSectionRescueBoard, "-- Empty Slot --", "Use Refresh Board to load open SOS requests."),
+    MakeActionItem(kKeyRescuePastePassword, kSectionRescueManual,
+                   "Paste 54-Char Password",
+                   "Import an offline 54-character SOS, A-OK, or Thank-You password from clipboard."),
+    MakeActionItem(kKeyRescueCopyPassword, kSectionRescueManual,
+                   "Copy Active Password",
+                   "Copy your outgoing SOS, completed A-OK, or Thank-You password to clipboard."),
+    MakeBoolItem(kKeyRescueOnlineEnabled, kSectionRescueSettings,
+                 "Online Rescues",
+                 "Enable connecting to the Pelipper Online Rescue Board."),
+    MakeBoolItem(kKeyRescueAutoSync, kSectionRescueSettings,
+                 "Auto-Sync SOS / A-OK",
+                 "Automatically post new SOS requests, upload A-OK completions, and revive your team."),
+    MakeActionItem(kKeyRescuePasteEndpoint, kSectionRescueSettings,
+                   "Paste Rescue Board URL",
+                   "Copy an https:// rescue board URL to clipboard, then press Enter to apply."),
+    MakeActionItem(kKeyRescueResetEndpoint, kSectionRescueSettings,
+                   "Reset Board URL to Default",
+                   "Restore the official SkyRecompiled Pelipper Rescue Board URL."),
 };
 
 /// Trims leading and trailing ASCII whitespace from a string view.
@@ -436,6 +557,7 @@ SkySettingsOverlay::SkySettingsOverlay(const SkySettingsState& initial_state) no
     : state_(initial_state) {
     menu_items_.assign(std::begin(kMenuItems), std::end(kMenuItems));
     RefreshBindingLabels();
+    RefreshRescueUi();
     RecompRuntimeUiConfig cfg{};
     cfg.title = "SkyRecompiled HD Settings";
     cfg.subtitle = "PMD: Explorers of Sky -- Widescreen / High-Refresh / Metal Shaders";
@@ -511,6 +633,14 @@ int SkySettingsOverlay::CallbackGetValue(
         *value_out = static_cast<int>(self->state_.controller_preset);
         return 1;
     }
+    if (key == kKeyRescueOnlineEnabled) {
+        *value_out = self->state_.rescue_online_enabled ? 1 : 0;
+        return 1;
+    }
+    if (key == kKeyRescueAutoSync) {
+        *value_out = self->state_.rescue_auto_sync ? 1 : 0;
+        return 1;
+    }
     bool controller = false;
     const int binding_slot = BindingSlotForKey(key, &controller);
     if (binding_slot >= 0) {
@@ -564,6 +694,12 @@ int SkySettingsOverlay::CallbackSetValue(
                                   self->state_.controller_bindings);
         }
         changed = true;
+    } else if (key == kKeyRescueOnlineEnabled) {
+        self->state_.rescue_online_enabled = (value != 0);
+        changed = true;
+    } else if (key == kKeyRescueAutoSync) {
+        self->state_.rescue_auto_sync = (value != 0);
+        changed = true;
     } else {
         bool controller = false;
         const int binding_slot = BindingSlotForKey(key, &controller);
@@ -614,6 +750,220 @@ int SkySettingsOverlay::CallbackRunAction(
         CallbackSave(self);
         return 1;
     }
+    if (key == kKeyRescueBoardRefresh) {
+        std::string err;
+        if (!self->bindings_.rescue_service) {
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Rescue service unavailable");
+            return 0;
+        }
+        if (!self->bindings_.rescue_service->RequestRefreshBoard(&err)) {
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, err.c_str());
+            return 0;
+        }
+        self->RefreshRescueUi();
+        if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Refreshing board...");
+        return 1;
+    }
+    if (key == kKeyRescueBoardPrev) {
+        std::string err;
+        if (!self->bindings_.rescue_service) {
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Rescue service unavailable");
+            return 0;
+        }
+        if (!self->bindings_.rescue_service->RequestPrevBoardPage(&err)) {
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, err.c_str());
+            return 0;
+        }
+        self->RefreshRescueUi();
+        if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Loading previous page...");
+        return 1;
+    }
+    if (key == kKeyRescueBoardNext) {
+        std::string err;
+        if (!self->bindings_.rescue_service) {
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Rescue service unavailable");
+            return 0;
+        }
+        if (!self->bindings_.rescue_service->RequestNextBoardPage(&err)) {
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, err.c_str());
+            return 0;
+        }
+        self->RefreshRescueUi();
+        if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Loading next page...");
+        return 1;
+    }
+    if (key == kKeyRescuePostSos) {
+        std::string err;
+        if (!self->bindings_.rescue_service ||
+            !self->bindings_.rescue_service->RequestPostOwnSos(&err)) {
+            if (self->ui_) {
+                recomp_runtime_ui_set_status(self->ui_,
+                                             err.empty() ? "No SOS Mail to post" : err.c_str());
+            }
+            return 0;
+        }
+        self->RefreshRescueUi();
+        if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Posting SOS...");
+        return 1;
+    }
+    if (key == kKeyRescueApplyAok) {
+        if (!self->bindings_.rescue_service || !self->bindings_.get_writable_main_ram) {
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Guest RAM unavailable");
+            return 0;
+        }
+        auto [ram_ptr, ram_len] = self->bindings_.get_writable_main_ram();
+        std::string err;
+        if (!self->bindings_.rescue_service->RequestApplyReceivedAok(
+                ram_ptr, ram_len, self->bindings_.region, &err)) {
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, err.c_str());
+            return 0;
+        }
+        self->RefreshRescueUi();
+        if (self->ui_) {
+            const auto updated = self->bindings_.rescue_service->GetSnapshot();
+            recomp_runtime_ui_set_status(self->ui_, updated.status_line.c_str());
+        }
+        return 1;
+    }
+    if (key == kKeyRescueUploadAok) {
+        std::string err;
+        if (!self->bindings_.rescue_service ||
+            !self->bindings_.rescue_service->RequestUploadCompletedAok(&err)) {
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, err.c_str());
+            return 0;
+        }
+        self->RefreshRescueUi();
+        if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Uploading A-OK...");
+        return 1;
+    }
+    if (key == kKeyRescueSendThankYou) {
+        std::string err;
+        if (!self->bindings_.rescue_service ||
+            !self->bindings_.rescue_service->RequestSendThankYou(&err)) {
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, err.c_str());
+            return 0;
+        }
+        self->RefreshRescueUi();
+        if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Sending Thank-You...");
+        return 1;
+    }
+    if (key == kKeyRescueCancelSos) {
+        if (!self->bindings_.rescue_service) return 0;
+        const auto snap = self->bindings_.rescue_service->GetSnapshot();
+        if (!snap.can_cancel_own_sos) {
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "No cancellable online SOS");
+            return 0;
+        }
+        if (self->ui_ && !recomp_runtime_ui_confirm(self->ui_, item, "Press again to cancel SOS")) {
+            return 0;
+        }
+        std::string err;
+        if (!self->bindings_.rescue_service->RequestCancelOwnSos(&err)) {
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, err.c_str());
+            return 0;
+        }
+        self->RefreshRescueUi();
+        if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Cancelling SOS...");
+        return 1;
+    }
+    const int board_idx = RescueBoardSlotForKey(key);
+    if (board_idx >= 0) {
+        if (!self->bindings_.rescue_service) return 0;
+        const auto snap = self->bindings_.rescue_service->GetSnapshot();
+        if (static_cast<size_t>(board_idx) >= snap.board.size()) {
+            self->pending_claim_uuid_.clear();
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Slot is empty");
+            return 0;
+        }
+        const std::string& row_uuid = snap.board[static_cast<size_t>(board_idx)].rescue_uuid;
+        if (self->ui_) {
+            if (!recomp_runtime_ui_confirm(self->ui_, item, "Press again to claim SOS")) {
+                self->pending_claim_uuid_ = row_uuid;
+                return 0;
+            }
+            if (self->pending_claim_uuid_ != row_uuid) {
+                self->pending_claim_uuid_ = row_uuid;
+                self->RefreshRescueUi();
+                (void)recomp_runtime_ui_confirm(self->ui_, item, "Listing changed - press again to claim");
+                return 0;
+            }
+        }
+        const std::string expected_uuid = self->pending_claim_uuid_;
+        self->pending_claim_uuid_.clear();
+        std::string err;
+        if (!self->bindings_.rescue_service->RequestClaimBoardEntry(
+                static_cast<size_t>(board_idx), &err, expected_uuid)) {
+            self->RefreshRescueUi();
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, err.c_str());
+            return 0;
+        }
+        self->RefreshRescueUi();
+        if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Claiming rescue...");
+        return 1;
+    }
+    if (key == kKeyRescuePastePassword) {
+        if (!self->bindings_.rescue_service || !self->bindings_.get_writable_main_ram ||
+            !self->bindings_.get_clipboard_text) {
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Clipboard unavailable");
+            return 0;
+        }
+        const std::string clip = self->bindings_.get_clipboard_text();
+        if (clip.empty()) {
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Clipboard is empty");
+            return 0;
+        }
+        auto [ram_ptr, ram_len] = self->bindings_.get_writable_main_ram();
+        std::string msg;
+        if (!self->bindings_.rescue_service->ImportManualPassword(
+                ram_ptr, ram_len, self->bindings_.region, clip, &msg)) {
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, msg.c_str());
+            return 0;
+        }
+        self->RefreshRescueUi();
+        if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Password imported!");
+        return 1;
+    }
+    if (key == kKeyRescueCopyPassword) {
+        if (!self->bindings_.rescue_service || !self->bindings_.on_copy_clipboard) {
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Clipboard unavailable");
+            return 0;
+        }
+        const auto snap = self->bindings_.rescue_service->GetSnapshot();
+        if (snap.active_password.empty()) {
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "No active password to copy");
+            return 0;
+        }
+        self->bindings_.on_copy_clipboard(snap.active_password);
+        if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Copied password to clipboard");
+        return 1;
+    }
+    if (key == kKeyRescuePasteEndpoint) {
+        if (!self->bindings_.get_clipboard_text) {
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Clipboard unavailable");
+            return 0;
+        }
+        const std::string clip = self->bindings_.get_clipboard_text();
+        std::string normalized;
+        std::string err;
+        if (!rescue::NormalizeRescueEndpoint(clip, normalized, &err)) {
+            if (self->ui_) recomp_runtime_ui_set_status(self->ui_, err.c_str());
+            return 0;
+        }
+        self->state_.rescue_endpoint = normalized;
+        self->NotifyBoundConsumers();
+        self->RefreshRescueUi();
+        CallbackSave(self);
+        if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Updated Board URL");
+        return 1;
+    }
+    if (key == kKeyRescueResetEndpoint) {
+        self->state_.rescue_endpoint = rescue::kDefaultRescueEndpoint;
+        self->NotifyBoundConsumers();
+        self->RefreshRescueUi();
+        CallbackSave(self);
+        if (self->ui_) recomp_runtime_ui_set_status(self->ui_, "Reset Board URL");
+        return 1;
+    }
     bool controller = false;
     const int slot = BindingSlotForKey(key, &controller);
     if (slot >= 0) {
@@ -632,8 +982,36 @@ int SkySettingsOverlay::CallbackRunAction(
 }
 
 int SkySettingsOverlay::CallbackIsEnabled(
-    void* /*context*/,
-    const RecompRuntimeUiItem* /*item*/) noexcept {
+    void* context,
+    const RecompRuntimeUiItem* item) noexcept {
+    if (context == nullptr || item == nullptr || item->key == nullptr) {
+        return 1;
+    }
+    const auto* self = static_cast<const SkySettingsOverlay*>(context);
+    const std::string_view key(item->key);
+    const int board_idx = RescueBoardSlotForKey(key);
+    if (board_idx >= 0) {
+        if (!self->bindings_.rescue_service) return 0;
+        const auto flags = self->bindings_.rescue_service->GetBoardControlFlags();
+        return (flags.online_enabled && static_cast<size_t>(board_idx) < flags.board_count) ? 1 : 0;
+    }
+    if (key == kKeyRescueBoardRefresh) {
+        return (self->bindings_.rescue_service && self->state_.rescue_online_enabled) ? 1 : 0;
+    }
+    if (key == kKeyRescueBoardPrev) {
+        if (!self->bindings_.rescue_service) return 0;
+        const auto flags = self->bindings_.rescue_service->GetBoardControlFlags();
+        return (flags.online_enabled && flags.has_prev && !flags.busy) ? 1 : 0;
+    }
+    if (key == kKeyRescueBoardNext) {
+        if (!self->bindings_.rescue_service) return 0;
+        const auto flags = self->bindings_.rescue_service->GetBoardControlFlags();
+        return (flags.online_enabled && flags.has_next && !flags.busy) ? 1 : 0;
+    }
+    if (key == kKeyRescueCopyPassword) {
+        if (!self->bindings_.rescue_service) return 0;
+        return self->bindings_.rescue_service->GetBoardControlFlags().has_active_password ? 1 : 0;
+    }
     return 1;
 }
 
@@ -686,10 +1064,15 @@ void SkySettingsOverlay::NotifyBoundConsumers() noexcept {
     if (bindings_.on_keyboard_bindings_changed) {
         bindings_.on_keyboard_bindings_changed(state_.keyboard_bindings);
     }
+    if (bindings_.on_rescue_settings_changed) {
+        bindings_.on_rescue_settings_changed(
+            state_.rescue_online_enabled, state_.rescue_auto_sync, state_.rescue_endpoint);
+    }
 }
 
 void SkySettingsOverlay::BindRuntimeConsumers(RuntimeConsumerBindings bindings) noexcept {
     bindings_ = std::move(bindings);
+    RefreshRescueUi();
     NotifyBoundConsumers();
 }
 
@@ -711,7 +1094,14 @@ void SkySettingsOverlay::SetVisible(bool visible) noexcept {
 void SkySettingsOverlay::SetState(const SkySettingsState& state) noexcept {
     state_ = state;
     state_.audio_volume_percent = std::clamp(state_.audio_volume_percent, 0, 100);
+    std::string norm;
+    if (rescue::NormalizeRescueEndpoint(state_.rescue_endpoint, norm)) {
+        state_.rescue_endpoint = std::move(norm);
+    } else {
+        state_.rescue_endpoint = rescue::kDefaultRescueEndpoint;
+    }
     RefreshBindingLabels();
+    RefreshRescueUi();
     NotifyBoundConsumers();
 }
 
@@ -831,6 +1221,8 @@ bool SkySettingsOverlay::HandleInput(const OverlayInputState& input) noexcept {
 
     if (input.f1_pressed || input.gamepad_guide_pressed || chord_edge) {
         SetVisible(!IsVisible());
+    } else if (input.f2_pressed) {
+        OpenOnlineRescueSection();
     }
 
     if (input.nav_input.has_value()) {
@@ -919,7 +1311,10 @@ bool SkySettingsOverlay::RenderArgb8888(
     std::span<uint32_t> framebuffer_argb,
     int width,
     int height) noexcept {
-    if (!IsVisible()) {
+    if (ui_ == nullptr) {
+        return false;
+    }
+    if (!IsVisible() && !recomp_runtime_ui_toast_visible(ui_)) {
         return false;
     }
     if (width <= 0 || height <= 0 ||
@@ -934,6 +1329,117 @@ bool SkySettingsOverlay::RenderArgb8888(
         height,
         width * static_cast<int>(sizeof(uint32_t)));
     return true;
+}
+
+void SkySettingsOverlay::OpenOnlineRescueSection() noexcept {
+    if (ui_ == nullptr) return;
+    RefreshRescueUi();
+    if (bindings_.rescue_service) {
+        const auto snap = bindings_.rescue_service->GetSnapshot();
+        if (snap.online_enabled && snap.board.empty()) {
+            (void)bindings_.rescue_service->RequestRefreshBoard();
+        }
+    }
+    recomp_runtime_ui_open(ui_);
+    (void)recomp_runtime_ui_open_section(ui_, kSectionRescue);
+}
+
+void SkySettingsOverlay::RefreshRescueUi() noexcept {
+    if (bindings_.rescue_service) {
+        bindings_.rescue_service->CopySnapshot(cached_rescue_snapshot_);
+    } else {
+        cached_rescue_snapshot_.online_enabled = state_.rescue_online_enabled;
+        cached_rescue_snapshot_.board.clear();
+        cached_rescue_snapshot_.board_page = 0;
+        cached_rescue_snapshot_.board_total_pages = 1;
+        cached_rescue_snapshot_.board_total_open = 0;
+        cached_rescue_snapshot_.can_post_own_sos = false;
+        cached_rescue_snapshot_.own_sos_summary.assign("No active SOS request");
+        cached_rescue_snapshot_.status_line.assign("Ready");
+    }
+    const rescue::RescueUiSnapshot& snap = cached_rescue_snapshot_;
+
+    if (snap.can_post_own_sos) {
+        std::snprintf(rescue_status_label_.data(), rescue_status_label_.size(),
+                      "Post My SOS Mail");
+    } else {
+        std::snprintf(rescue_status_label_.data(), rescue_status_label_.size(),
+                      "SOS: %s", snap.own_sos_summary.c_str());
+    }
+    std::snprintf(rescue_status_desc_.data(), rescue_status_desc_.size(),
+                  "%s | Status: %s", snap.own_sos_summary.c_str(), snap.status_line.c_str());
+    std::snprintf(rescue_endpoint_desc_.data(), rescue_endpoint_desc_.size(),
+                  "Endpoint: %s", state_.rescue_endpoint.c_str());
+    std::snprintf(rescue_board_refresh_label_.data(), rescue_board_refresh_label_.size(),
+                  "Refresh Board (Page %zu/%zu)",
+                  snap.board_page + 1,
+                  snap.board_total_pages);
+    std::snprintf(rescue_board_refresh_desc_.data(), rescue_board_refresh_desc_.size(),
+                  "%zu open SOS mission(s) | Up to %zu pages (%zu per page).",
+                  snap.board_total_open,
+                  rescue::kMaxBoardPages,
+                  rescue::kBoardPageSize);
+
+    for (size_t i = 0; i < rescue::kMaxBoardEntries; ++i) {
+        if (i < snap.board.size()) {
+            const auto& entry = snap.board[i];
+            const std::string dungeon = rescue::DungeonDisplayName(entry.dungeon_id);
+            std::snprintf(rescue_board_labels_[i].data(), rescue_board_labels_[i].size(),
+                          "%s | %s B%uF",
+                          entry.team_name.c_str(),
+                          dungeon.c_str(),
+                          static_cast<unsigned>(entry.floor));
+            std::snprintf(rescue_board_descs_[i].data(), rescue_board_descs_[i].size(),
+                          "Press Enter twice to claim (%u revive(s) left).",
+                          static_cast<unsigned>(entry.revives_left));
+        } else {
+            std::snprintf(rescue_board_labels_[i].data(), rescue_board_labels_[i].size(),
+                          "-- Empty Slot --");
+            std::snprintf(rescue_board_descs_[i].data(), rescue_board_descs_[i].size(),
+                          snap.online_enabled
+                              ? "Use Refresh Board to load open SOS requests."
+                              : "Online Rescues disabled (check Online Rescue > Settings).");
+        }
+    }
+
+    for (RecompRuntimeUiItem& item : menu_items_) {
+        if (!item.key) continue;
+        const std::string_view key(item.key);
+        if (key == kKeyRescuePostSos) {
+            item.label = rescue_status_label_.data();
+            item.description = rescue_status_desc_.data();
+        } else if (key == kKeyRescueBoardRefresh) {
+            item.label = rescue_board_refresh_label_.data();
+            item.description = rescue_board_refresh_desc_.data();
+        } else if (key == kKeyRescuePasteEndpoint) {
+            item.description = rescue_endpoint_desc_.data();
+        } else {
+            const int idx = RescueBoardSlotForKey(key);
+            if (idx >= 0) {
+                item.label = rescue_board_labels_[static_cast<size_t>(idx)].data();
+                item.description = rescue_board_descs_[static_cast<size_t>(idx)].data();
+            }
+        }
+    }
+}
+
+void SkySettingsOverlay::ShowToast(std::string_view title,
+                                     std::string_view body,
+                                     uint64_t now_ms,
+                                     uint64_t duration_ms) noexcept {
+    if (ui_ == nullptr) return;
+    std::string t(title);
+    std::string b(body);
+    recomp_runtime_ui_set_toast(ui_, t.c_str(), b.c_str());
+    toast_expires_ms_ = duration_ms > 0 ? (now_ms + duration_ms) : 0;
+}
+
+void SkySettingsOverlay::UpdateToast(uint64_t now_ms) noexcept {
+    if (ui_ == nullptr || toast_expires_ms_ == 0) return;
+    if (now_ms >= toast_expires_ms_) {
+        toast_expires_ms_ = 0;
+        recomp_runtime_ui_set_toast(ui_, nullptr, nullptr);
+    }
 }
 
 std::string SkySettingsOverlay::SerializeToToml() const {
@@ -960,7 +1466,11 @@ std::string SkySettingsOverlay::SerializeToToml() const {
         if (i) oss << ',';
         oss << state_.keyboard_bindings[i];
     }
-    oss << "\"\n";
+    oss << "\"\n\n";
+    oss << "[rescue]\n";
+    oss << "online_enabled = " << (state_.rescue_online_enabled ? "true" : "false") << "\n";
+    oss << "auto_sync = " << (state_.rescue_auto_sync ? "true" : "false") << "\n";
+    oss << "endpoint = \"" << state_.rescue_endpoint << "\"\n";
     return oss.str();
 }
 
@@ -1023,6 +1533,18 @@ bool SkySettingsOverlay::LoadFromToml(std::string_view toml_text) noexcept {
                 bindings = bindings.substr(1, bindings.size() - 2);
             }
             if (!ParseBindings(bindings, parsed.keyboard_bindings, false)) continue;
+        } else if (key == "online_enabled") {
+            parsed.rescue_online_enabled = (val == "true" || val == "1");
+        } else if (key == "auto_sync") {
+            parsed.rescue_auto_sync = (val == "true" || val == "1");
+        } else if (key == "endpoint") {
+            std::string_view ep = val;
+            if (ep.size() >= 2 && ep.front() == '"' && ep.back() == '"') {
+                ep = ep.substr(1, ep.size() - 2);
+            }
+            std::string norm;
+            if (!rescue::NormalizeRescueEndpoint(ep, norm)) continue;
+            parsed.rescue_endpoint = std::move(norm);
         } else {
             continue;
         }

@@ -3,6 +3,7 @@
 #include "../camera/dungeon_camera.hpp"
 #include "../camera/subpixel_interpolator.hpp"
 #include "../gpu2d/widescreen_ppu.hpp"
+#include "../rescue/online_rescue_service.hpp"
 #include "../shaders/weather_shader_pipeline.hpp"
 
 extern "C" {
@@ -65,11 +66,15 @@ struct SkySettingsState {
     ControllerRemapPreset controller_preset = ControllerRemapPreset::StandardNintendoDs;
     BindingArray controller_bindings = kDefaultControllerBindings;
     BindingArray keyboard_bindings = kDefaultKeyboardBindings;
+    bool rescue_online_enabled = true;
+    bool rescue_auto_sync = true;
+    std::string rescue_endpoint = rescue::kDefaultRescueEndpoint;
 };
 
-/// Host input snapshot for driving the overlay toggle (`F1` / `Guide` / `Select+Start`) and navigation.
+/// Host input snapshot for driving the overlay toggle (`F1` / `F2` / `Guide` / `Select+Start`) and navigation.
 struct OverlayInputState {
     bool f1_pressed = false;
+    bool f2_pressed = false;
     bool gamepad_guide_pressed = false;
     bool gamepad_select_held = false;
     bool gamepad_start_held = false;
@@ -100,6 +105,13 @@ struct RuntimeConsumerBindings {
     std::function<void(const DsButtonMapping& mapping)> on_controller_mapping_changed{};
     std::function<void(const BindingArray&)> on_controller_bindings_changed{};
     std::function<void(const BindingArray&)> on_keyboard_bindings_changed{};
+    rescue::OnlineRescueService* rescue_service = nullptr;
+    pmdsky::Region region = pmdsky::Region::NA;
+    std::function<std::pair<uint8_t*, size_t>()> get_writable_main_ram{};
+    std::function<void(std::string_view)> on_copy_clipboard{};
+    std::function<std::string()> get_clipboard_text{};
+    std::function<void(bool online_enabled, bool auto_sync, const std::string& endpoint)>
+        on_rescue_settings_changed{};
     std::filesystem::path config_file_path{};
 };
 
@@ -182,6 +194,21 @@ public:
     /// Renders the `recomp-ui` settings overlay onto `framebuffer_argb` (`width * height` ARGB8888).
     bool RenderArgb8888(std::span<uint32_t> framebuffer_argb, int width, int height) noexcept;
 
+    /// Opens the overlay directly on the "Online Rescue" section (`F2`).
+    void OpenOnlineRescueSection() noexcept;
+
+    /// Refreshes live Online Rescue row labels, enabled states, and descriptions from `bindings_.rescue_service`.
+    void RefreshRescueUi() noexcept;
+
+    /// Displays an in-game toast notification for `duration_ms` milliseconds.
+    void ShowToast(std::string_view title,
+                   std::string_view body,
+                   uint64_t now_ms,
+                   uint64_t duration_ms = 5000) noexcept;
+
+    /// Expires active timed toasts once `now_ms` passes the deadline.
+    void UpdateToast(uint64_t now_ms) noexcept;
+
     /// Serializes `SkySettingsState` to a human-readable TOML string.
     [[nodiscard]] std::string SerializeToToml() const;
 
@@ -217,10 +244,20 @@ private:
     std::vector<RecompRuntimeUiItem> menu_items_{};
     std::array<std::string, kBindingCount * 2> binding_labels_{};
     std::string controller_preset_description_{};
+    std::string pending_claim_uuid_{};
+    rescue::RescueUiSnapshot cached_rescue_snapshot_{};
+    std::array<char, 96> rescue_status_label_{};
+    std::array<char, 160> rescue_status_desc_{};
+    std::array<char, 160> rescue_endpoint_desc_{};
+    std::array<char, 96> rescue_board_refresh_label_{};
+    std::array<char, 160> rescue_board_refresh_desc_{};
+    std::array<std::array<char, 96>, rescue::kMaxBoardEntries> rescue_board_labels_{};
+    std::array<std::array<char, 160>, rescue::kMaxBoardEntries> rescue_board_descs_{};
     RecompRuntimeUi* ui_ = nullptr;
     int capture_binding_slot_ = -1;
     bool capture_controller_binding_ = false;
     bool prev_chord_held_ = false;
+    uint64_t toast_expires_ms_ = 0;
 };
 
 } // namespace skyrecomp::ui

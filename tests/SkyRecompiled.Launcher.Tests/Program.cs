@@ -195,6 +195,23 @@ internal static class Program
                argsWithMods[^2] == "--mods-manifest" &&
                argsWithMods[^1] == "/tmp/active_mods.json",
                "Appends --mods-manifest <path> when active mods exist");
+
+        var argsWithRescue = RomPreparationService.BuildLaunchArguments(
+            "/tmp/console",
+            "/tmp/game.toml",
+            "/tmp/sky.nds",
+            "/tmp/pmdsky.sav",
+            "/tmp/savestates",
+            "/tmp/sky_settings.toml",
+            rescueEndpoint: "https://rescue.example",
+            rescueOffline: true);
+        var rescueArgList = argsWithRescue.ToList();
+        var epIdx = rescueArgList.IndexOf("--rescue-endpoint");
+        Assert(epIdx >= 0 &&
+               epIdx + 1 < rescueArgList.Count &&
+               rescueArgList[epIdx + 1] == "https://rescue.example" &&
+               rescueArgList.Contains("--rescue-offline"),
+               "Forwards rescue endpoint and offline flag in order when supplied");
     }
 
     private static void TestLocateEngineBinaries()
@@ -330,6 +347,18 @@ internal static class Program
                 File.SetUnixFileMode(unreadablePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             }
         }
+
+        // Ordinary SaveAtomic preserves existing [rescue] section (including inline header comments); preserveRescueSection=false drops it
+        var rescueTomlPath = Path.Combine(tmp.Path, "sky_with_rescue.toml");
+        File.WriteAllText(rescueTomlPath, "[graphics]\naspect_ratio = 0\n\n[rescue] # keep user settings\nonline_enabled = false\nendpoint = \"https://custom.example\"\n");
+        SkySettingsService.SaveAtomic(new SkyRuntimeSettings { AspectRatio = 2 }, rescueTomlPath);
+        var preservedText = File.ReadAllText(rescueTomlPath);
+        Assert(preservedText.Contains("[rescue]", StringComparison.Ordinal) &&
+               preservedText.Contains("https://custom.example", StringComparison.Ordinal),
+            "SaveAtomic preserves existing [rescue] section");
+        SkySettingsService.SaveAtomic(new SkyRuntimeSettings { AspectRatio = 2 }, rescueTomlPath, preserveRescueSection: false);
+        Assert(!File.ReadAllText(rescueTomlPath).Contains("[rescue]", StringComparison.Ordinal),
+            "SaveAtomic drops [rescue] when preserveRescueSection is false");
     }
 
     private static void TestModManagerService()

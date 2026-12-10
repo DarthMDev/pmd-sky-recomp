@@ -44,6 +44,11 @@ int main() {
     static_assert(NA.GAME_STATE_VALUES == 0x020AF6B8);
     static_assert(NA.WONDER_MAIL_BITS_MAP == 0x0209E0E8);
     static_assert(NA.WONDER_MAIL_BITS_SWAP == 0x0209E108);
+    static_assert(NA.ARM9_UNKNOWN_TABLE__NA_209E12C == 0x0209E12C);
+    static_assert(NA.WONDER_MAIL_ENCRYPTION_TABLE == 0x0209E2A0);
+    static_assert(NA.GetSosMailCount == 0x0205B97C);
+    static_assert(NA.GetMaxRescueAttempts == 0x02051380);
+    static_assert(NA.TEAM_NAME == 0x022AB918);
 
     // Verify EU addresses
     static_assert(EU._start == 0x02000800);
@@ -79,6 +84,11 @@ int main() {
     static_assert(EU.GAME_STATE_VALUES == 0x020AFF70);
     static_assert(EU.WONDER_MAIL_BITS_MAP == 0x0209E66C);
     static_assert(EU.WONDER_MAIL_BITS_SWAP == 0x0209E68C);
+    static_assert(EU.ARM9_UNKNOWN_TABLE__NA_209E12C == 0x0209E6B0);
+    static_assert(EU.WONDER_MAIL_ENCRYPTION_TABLE == 0x0209E824);
+    static_assert(EU.GetSosMailCount == 0x0205BCF8);
+    static_assert(EU.GetMaxRescueAttempts == 0x020516B8);
+    static_assert(EU.TEAM_NAME == 0x022AC258);
 
     // Verify helper selector
     const auto& na_ref = Get(Region::NA);

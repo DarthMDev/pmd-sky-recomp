@@ -21,8 +21,11 @@ from tools.wondermail import (
     create_aok_from_sos,
     create_thank_you_from_aok,
     verify_rescue_linkage,
+    format_rescue_password,
+    mail_id_to_hex,
     re_clean_password,
     WONDER_MAIL_CHARSET,
+    RESCUE_BITS_SWAP,
 )
 
 
@@ -103,9 +106,10 @@ class TestFriendRescueMail(unittest.TestCase):
             dungeon_id=24,   # Temporal Tower
             floor=23,
             team_name="Pokepals",
-            client_species=393, # Piplup
-            rescue_id=0x9ABCDEF0,
+            rescue_id=0x0123456789ABCDEF,
             revives_left=3,
+            dungeon_seed=0xABCDEF,
+            rescuer_id=0,
         )
         pwd = encode_rescue_mail(rescue)
         self.assertEqual(len(pwd), 54)
@@ -117,19 +121,27 @@ class TestFriendRescueMail(unittest.TestCase):
         self.assertEqual(decoded.dungeon_id, 24)
         self.assertEqual(decoded.floor, 23)
         self.assertEqual(decoded.team_name, "Pokepals")
-        self.assertEqual(decoded.client_species, 393)
-        self.assertEqual(decoded.rescue_id, 0x9ABCDEF0)
+        self.assertEqual(decoded.rescue_id, 0x0123456789ABCDEF)
         self.assertEqual(decoded.revives_left, 3)
+        self.assertEqual(decoded.dungeon_seed, 0xABCDEF)
+        self.assertEqual(decoded.version_flags & 2, 2)
+        self.assertEqual(mail_id_to_hex(decoded.rescue_id), "0123456789abcdef")
 
-    def test_roundtrip_aok_mail(self):
+        formatted = format_rescue_password(pwd)
+        self.assertEqual(len(formatted.splitlines()), 3)
+        self.assertEqual(decode_rescue_mail(formatted).rescue_id, 0x0123456789ABCDEF)
+
+    def test_roundtrip_aok_mail_with_sky_11bit_reward(self):
         aok = RescueMailData(
             kind="A-OK",
             dungeon_id=30,  # Zero Isle North
             floor=40,
             team_name="Rescuers",
-            client_species=448, # Lucario
-            rescue_id=0x55AA3311,
+            rescue_id=0xFEDCBA9876543210,
             revives_left=2,
+            rescuer_id=0x1122334455667788,
+            reward_item=0x4A5,   # Tests bit 10 (>1023) for Sky extension
+            reward_param=0x401,  # Tests bit 10 (>1023)
         )
         pwd = encode_rescue_mail(aok)
         self.assertEqual(len(pwd), 54)
@@ -138,6 +150,11 @@ class TestFriendRescueMail(unittest.TestCase):
         self.assertEqual(decoded.dungeon_id, 30)
         self.assertEqual(decoded.floor, 40)
         self.assertEqual(decoded.team_name, "Rescuers")
+        self.assertEqual(decoded.rescue_id, 0xFEDCBA9876543210)
+        self.assertEqual(decoded.rescuer_id, 0x1122334455667788)
+        self.assertEqual(decoded.reward_item, 0x4A5)
+        self.assertEqual(decoded.reward_param, 0x401)
+        self.assertEqual(decoded.revives_left, 2)
 
     def test_invalid_lengths(self):
         with self.assertRaises(ValueError):
@@ -151,43 +168,71 @@ class TestFriendRescueMail(unittest.TestCase):
             dungeon_id=42,
             floor=17,
             team_name="Explorers",
-            client_species=133,
-            rescue_id=0xA5A55A5A,
+            rescue_id=0xA5A55A5A12345678,
             revives_left=3,
+            dungeon_seed=0x5A5A5A,
         )
         sos_pwd = encode_rescue_mail(sos)
         decoded_sos = decode_rescue_mail(sos_pwd)
 
-        aok = create_aok_from_sos(decoded_sos, rescuer_team="Saviors")
+        aok = create_aok_from_sos(
+            decoded_sos,
+            rescuer_team="Saviors",
+            rescuer_id=0x8877665544332211,
+            reward_item=105,
+            reward_param=1,
+        )
         aok_pwd = encode_rescue_mail(aok)
         decoded_aok = decode_rescue_mail(aok_pwd)
         self.assertEqual(decoded_aok.kind, "A-OK")
         self.assertEqual(decoded_aok.revives_left, 2)
+        self.assertEqual(decoded_aok.rescuer_id, 0x8877665544332211)
+        self.assertEqual(decoded_aok.reward_item, 105)
         self.assertTrue(verify_rescue_linkage(decoded_sos, decoded_aok))
 
-        ty = create_thank_you_from_aok(decoded_aok, team_name="Explorers")
+        ty = create_thank_you_from_aok(decoded_aok, team_name="Explorers", reward_item=119, reward_param=1)
         ty_pwd = encode_rescue_mail(ty)
         decoded_ty = decode_rescue_mail(ty_pwd)
         self.assertEqual(decoded_ty.kind, "THANK-YOU")
         self.assertEqual(decoded_ty.rescue_id, sos.rescue_id)
+        self.assertEqual(decoded_ty.rescuer_id, 0x8877665544332211)
         self.assertEqual(decoded_ty.team_name, "Explorers")
+        self.assertEqual(decoded_ty.reward_item, 119)
         self.assertTrue(verify_rescue_linkage(decoded_aok, decoded_ty))
         self.assertFalse(verify_rescue_linkage(decoded_sos, decoded_ty))
 
-    def test_rescue_id_full_32bit_width(self):
-        for rid in (0x00000000, 0x80000000, 0x9ABCDEF0, 0xFFFFFFFF):
+    def test_rescue_id_full_64bit_width(self):
+        for rid in (0x0000000000000000, 0x0000000080000000, 0x8000000000000001, 0xFFFFFFFFFFFFFFFF):
             sos = RescueMailData(
                 kind="SOS",
                 dungeon_id=1,
                 floor=2,
                 team_name="WidthTest",
-                client_species=25,
                 rescue_id=rid,
                 revives_left=3,
+                dungeon_seed=0x13579B,
             )
             pwd = encode_rescue_mail(sos)
             decoded = decode_rescue_mail(pwd)
             self.assertEqual(decoded.rescue_id, rid)
+
+    def test_checksum_tamper_detection_on_payload_positions(self):
+        sos = RescueMailData(
+            kind="SOS",
+            dungeon_id=12,
+            floor=8,
+            team_name="TamperTst",
+            rescue_id=0x1122334455667788,
+            revives_left=5,
+            dungeon_seed=0x334455,
+        )
+        pwd = encode_rescue_mail(sos)
+        for raw_idx in range(53):
+            pos = RESCUE_BITS_SWAP[raw_idx]
+            alt = "W" if pwd[pos] != "W" else "&"
+            corrupted = pwd[:pos] + alt + pwd[pos + 1 :]
+            with self.assertRaisesRegex(ValueError, "Invalid Rescue Mail checksum"):
+                decode_rescue_mail(corrupted)
 
     def test_lowercase_and_hyphen_handling(self):
         sos = RescueMailData(
@@ -195,21 +240,19 @@ class TestFriendRescueMail(unittest.TestCase):
             dungeon_id=7,
             floor=5,
             team_name="Hyphens",
-            client_species=387,
-            rescue_id=0x12345678,
+            rescue_id=0x1234567890ABCDEF,
             revives_left=3,
+            dungeon_seed=0x010203,
         )
         pwd = encode_rescue_mail(sos)
-        # Ensure we test with lowercase letters AND verify '-' is preserved if present
         self.assertEqual(re_clean_password(pwd.lower()), pwd)
         decoded = decode_rescue_mail(pwd.lower())
-        self.assertEqual(decoded.rescue_id, 0x12345678)
+        self.assertEqual(decoded.rescue_id, 0x1234567890ABCDEF)
 
-        # Force a team/id payload containing '-' in the encoded password
         found_hyphen = False
         for rid in range(0x100, 0x300):
             cand = encode_rescue_mail(
-                RescueMailData("SOS", 7, 5, "Hyphens", 387, rid, 3)
+                RescueMailData("SOS", 7, 5, "Hyphens", rescue_id=rid, revives_left=3)
             )
             if "-" in cand:
                 found_hyphen = True
@@ -225,7 +268,7 @@ class TestFriendRescueMail(unittest.TestCase):
                 decode_wondermail_s(bad_pwd)
 
         sos_pwd = encode_rescue_mail(
-            RescueMailData("SOS", 1, 1, "Team", 25, 0x11223344, 3)
+            RescueMailData("SOS", 1, 1, "Team", rescue_id=0x11223344, revives_left=3)
         )
         for bad_ch in ("O", "I", "!"):
             bad_pwd = sos_pwd[:5] + bad_ch + sos_pwd[6:]
@@ -234,11 +277,13 @@ class TestFriendRescueMail(unittest.TestCase):
 
     def test_rejects_invalid_rescue_kind_and_field_bounds(self):
         with self.assertRaisesRegex(ValueError, "Invalid Rescue Mail kind"):
-            encode_rescue_mail(RescueMailData("INVALID", 1, 1, "Team", 25, 1, 3))
+            encode_rescue_mail(RescueMailData("INVALID", 1, 1, "Team", rescue_id=1, revives_left=3))
         with self.assertRaisesRegex(ValueError, "dungeon_id out of range"):
-            encode_rescue_mail(RescueMailData("SOS", 200, 1, "Team", 25, 1, 3))
-        with self.assertRaisesRegex(ValueError, "rescue_id out of 32-bit range"):
-            encode_rescue_mail(RescueMailData("SOS", 1, 1, "Team", 25, 0x1_0000_0000, 3))
+            encode_rescue_mail(RescueMailData("SOS", 200, 1, "Team", rescue_id=1, revives_left=3))
+        with self.assertRaisesRegex(ValueError, "rescue_id out of 64-bit range"):
+            encode_rescue_mail(RescueMailData("SOS", 1, 1, "Team", rescue_id=1 << 64, revives_left=3))
+        with self.assertRaisesRegex(ValueError, "revives_left out of range"):
+            encode_rescue_mail(RescueMailData("SOS", 1, 1, "Team", rescue_id=1, revives_left=16))
 
 
 if __name__ == "__main__":

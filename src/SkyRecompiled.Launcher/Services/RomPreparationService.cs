@@ -141,8 +141,11 @@ public class RomPreparationService
     {
         var raw = LoadSettings(settingsFile);
         var prefs = new LauncherPreferences();
-        if (raw.TryGetValue("rescue_endpoint", out var ep))
+        if (raw.TryGetValue("rescue_endpoint", out var ep) && !string.IsNullOrWhiteSpace(ep))
+        {
             prefs.RescueEndpoint = LauncherPreferences.NormalizeEndpoint(ep);
+            prefs.HasExplicitRescueEndpoint = true;
+        }
         if (raw.TryGetValue("rescue_offline", out var offline))
             prefs.RescueOfflineMode = string.Equals(offline, "true", StringComparison.OrdinalIgnoreCase) || offline == "1";
         return prefs;
@@ -174,9 +177,12 @@ public class RomPreparationService
     {
         var values = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["rescue_endpoint"] = LauncherPreferences.NormalizeEndpoint(prefs.RescueEndpoint),
             ["rescue_offline"] = prefs.RescueOfflineMode ? "true" : "false",
         };
+        if (prefs.HasExplicitRescueEndpoint)
+        {
+            values["rescue_endpoint"] = LauncherPreferences.NormalizeEndpoint(prefs.RescueEndpoint);
+        }
         if (mergeWithExisting)
             UpdateSettings(values, settingsFile);
         else
@@ -447,7 +453,9 @@ public class RomPreparationService
         string savestateDir,
         string skySettingsPath,
         string? modsManifestPath = null,
-        bool disableSkyHooks = false)
+        bool disableSkyHooks = false,
+        string? rescueEndpoint = null,
+        bool rescueOffline = false)
     {
         var args = new List<string>
         {
@@ -473,6 +481,15 @@ public class RomPreparationService
         if (disableSkyHooks)
         {
             args.Add("--disable-sky-hooks");
+        }
+        if (!string.IsNullOrWhiteSpace(rescueEndpoint))
+        {
+            args.Add("--rescue-endpoint");
+            args.Add(rescueEndpoint.Trim());
+        }
+        if (rescueOffline)
+        {
+            args.Add("--rescue-offline");
         }
         return args;
     }
@@ -510,6 +527,18 @@ public class RomPreparationService
         Directory.CreateDirectory(savestateDir);
 
         var skySettingsPath = GetSkySettingsPath();
+        string? rescueEndpointArg = null;
+        var rescueOfflineArg = false;
+        if (TryLoadPreferences(out var prefs, out var prefsErr))
+        {
+            rescueEndpointArg = prefs.HasExplicitRescueEndpoint ? prefs.RescueEndpoint : null;
+            rescueOfflineArg = prefs.RescueOfflineMode;
+        }
+        else
+        {
+            rescueOfflineArg = true;
+            onLogLine?.Invoke($"[SkyRecompiled] Failed to read launcher preferences ({prefsErr}); launching with online rescue disabled.");
+        }
         var logPath = GetLogPath();
         var psi = new ProcessStartInfo
         {
@@ -520,7 +549,16 @@ public class RomPreparationService
             RedirectStandardError = true,
         };
         foreach (var arg in BuildLaunchArguments(
-            consoleDir, configPath, romPath, savePath, savestateDir, skySettingsPath, modsManifestPath, disableSkyHooks))
+            consoleDir,
+            configPath,
+            romPath,
+            savePath,
+            savestateDir,
+            skySettingsPath,
+            modsManifestPath,
+            disableSkyHooks,
+            rescueEndpointArg,
+            rescueOfflineArg))
         {
             psi.ArgumentList.Add(arg);
         }
