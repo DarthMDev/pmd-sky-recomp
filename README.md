@@ -1,42 +1,31 @@
 # SkyRecompiled
 
 [![Latest Release](https://img.shields.io/github/v/release/DarthMDev/pmd-sky-recomp?label=Latest%20Release&color=blue)](https://github.com/DarthMDev/pmd-sky-recomp/releases/latest)
-[![macOS Download](https://img.shields.io/badge/Download-macOS%20Apple%20Silicon-brightgreen?logo=apple)](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.2.3/SkyRecompiled-v0.2.3-macos-arm64.zip)
-[![Windows Download](https://img.shields.io/badge/Download-Windows%20x64%20-blue?logo=windows)](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.2.3/SkyRecompiled-v0.2.3-windows-x64.zip)
-[![Linux Download](https://img.shields.io/badge/Download-Linux%20x86__64%20-orange?logo=linux)](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.2.3/SkyRecompiled-v0.2.3-linux-x86_64.tar.gz)
+[![macOS Download](https://img.shields.io/badge/Download-macOS%20Apple%20Silicon-brightgreen?logo=apple)](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.0-alpha/SkyRecompiled-v0.3.0-alpha-macos-arm64.zip)
+[![Windows Download](https://img.shields.io/badge/Download-Windows%20x64%20-blue?logo=windows)](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.0-alpha/SkyRecompiled-v0.3.0-alpha-windows-x64.zip)
+[![Linux Download](https://img.shields.io/badge/Download-Linux%20x86__64%20-orange?logo=linux)](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.0-alpha/SkyRecompiled-v0.3.0-alpha-linux-x86_64.tar.gz)
 [![CI Status](https://img.shields.io/github/actions/workflow/status/DarthMDev/pmd-sky-recomp/ci.yml?branch=main&label=CI)](https://github.com/DarthMDev/pmd-sky-recomp/actions)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Discord](https://img.shields.io/badge/Discord-Join%20Community-5865F2?logo=discord&logoColor=white)](https://discord.gg/neWFpX9ps7)
 
 **SkyRecompiled** is a native ahead-of-time (AOT) static recompilation PC port of *Pokémon Mystery Dungeon: Explorers of Sky*, built on [`ndsrecomp`](https://github.com/RetroPortingToolKit/ndsrecomp) and [`pmdsky-debug`](https://github.com/UsernameFodder/pmdsky-debug).
 
-### Downloads (v0.2.3)
+### Downloads (v0.3.0-alpha)
 
 | Platform | Build Status | Package |
 | :--- | :--- | :--- |
-| **macOS Apple Silicon (`arm64`)** | Release | [SkyRecompiled-v0.2.3-macos-arm64.zip](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.2.3/SkyRecompiled-v0.2.3-macos-arm64.zip) |
-| **Windows (`x86_64`)** | Release | [SkyRecompiled-v0.2.3-windows-x64.zip](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.2.3/SkyRecompiled-v0.2.3-windows-x64.zip) |
-| **Linux (`x86_64`)** | Release | [SkyRecompiled-v0.2.3-linux-x86_64.tar.gz](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.2.3/SkyRecompiled-v0.2.3-linux-x86_64.tar.gz) |
-| **iOS / iPadOS** | AltStore sideload | [SkyRecompiled-v0.2.3-ios.ipa](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.2.3/SkyRecompiled-v0.2.3-ios.ipa) |
+| **macOS Apple Silicon (`arm64`)** | Alpha | [SkyRecompiled-v0.3.0-alpha-macos-arm64.zip](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.0-alpha/SkyRecompiled-v0.3.0-alpha-macos-arm64.zip) |
+| **Windows (`x86_64`)** | Alpha | [SkyRecompiled-v0.3.0-alpha-windows-x64.zip](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.0-alpha/SkyRecompiled-v0.3.0-alpha-windows-x64.zip) |
+| **Linux (`x86_64`)** | Alpha | [SkyRecompiled-v0.3.0-alpha-linux-x86_64.tar.gz](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.0-alpha/SkyRecompiled-v0.3.0-alpha-linux-x86_64.tar.gz) |
+| **iOS / iPadOS** | AltStore sideload | [SkyRecompiled-v0.3.0-alpha-ios.ipa](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.0-alpha/SkyRecompiled-v0.3.0-alpha-ios.ipa) |
 
-### What's new in v0.2.3
+### What's new in v0.3.0-alpha
 
-- **iOS touch settings:** touch navigation stays available while settings are open and returns cleanly to gameplay afterward.
-- **Hybrid cutscenes:** the character screen stays enlarged through dialogue and dialogue gaps. Chapter cards also promote the bottom screen when the top screen is blank, and brief scene-state changes no longer flash the background into focus.
-- **FPS meter:** the on-screen frame-rate badge remains available at the top right, including on iPhone and iPad.
-
-- **Widescreen and hybrid display:** native 16:10, 16:9, and 21:9 dungeon
-  rendering, expanded camera/tile streaming, anchored HUD elements, and a
-  single-window layout with a small second-screen inset.
-- **Smoother motion:** camera and entity interpolation for 120Hz, 144Hz, and
-  240Hz displays, with uncapped VRR available.
-- **Visual options:** pixel-art filters, LCD and CRT effects, and weather-aware
-  dungeon lighting.
-- **Configurable inputs:** separate Video, Controller, Keyboard, and System
-  settings pages; assign individual controller or keyboard inputs, choose
-  presets, restore defaults, and save settings between launches.
-- **iPhone and iPad support:** native ROM import and on-device compilation,
-  touch controls, Files-accessible saves/logs, and a gear button for settings.
+- **Online Friend Rescue Board (in-game):** Faint in a dungeon? Post a rescue request online right from the in-game settings menu—just like *Rescue Team DX*. Other players can browse requests, claim one, and send back a rescue code, while classic passwords continue to work offline anytime.
+- **New Desktop Launcher:** A dedicated launcher on Mac, Windows, and Linux makes it easier to choose your game file, adjust settings, manage mods, and keep your saves organized.
+- **Smoother Motion (120Hz+):** Cameras and characters now move smoothly between frames in both dungeons and town/story scenes on high-refresh-rate screens.
+- **Better Widescreen & Upgraded Visuals:** Improved 21:9 ultrawide dungeon views with fewer edge glitches, better widescreen support for zoomed/rotated artwork scenes, and upgraded Mac shaders for sharper pixel art, optional retro screen effects, and nicer weather lighting.
+- **Easy Mod Support:** Drop supported asset mods (music, sprites, portraits, or text) into your mods folder and turn them on without rebuilding the game. Larger ROM hacks that change game code can also be prepared separately so your regular saves stay safe.
 
 > **Clean-Room & Legal Notice:** This repository contains **zero** copyrighted Nintendo DS ROMs, extracted assets, BIOS/firmware dumps, or ROM-derived C code. Players must supply their own legally dumped *Pokémon Mystery Dungeon: Explorers of Sky* `.nds` cartridge image. No Nintendo DS BIOS or firmware files are required (`FreeBIOS` + synthesized NVRAM direct boot).
 
@@ -127,7 +116,7 @@ After the build succeeds, `& .\build\runner\nds_runner.exe --help` checks that t
 
 ## iPhone and iPad
 
-Download the pre-built `SkyRecompiled-v0.2.3-ios.ipa` from the [v0.2.3 GitHub Release](https://github.com/DarthMDev/pmd-sky-recomp/releases/tag/v0.2.3), or build from source on a Mac with Xcode, CMake, Ninja, and Python 3:
+Download the pre-built `SkyRecompiled-v0.3.0-alpha-ios.ipa` from the [v0.3.0-alpha GitHub Release](https://github.com/DarthMDev/pmd-sky-recomp/releases/tag/v0.3.0-alpha), or build from source on a Mac with Xcode, CMake, Ninja, and Python 3:
 
 ```bash
 python3 scripts/build_ios.py

@@ -383,17 +383,26 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/release-notes.md" <<'EOF'
-          ## What's new in v0.2.3
+          ## What's new in v0.3.0-alpha
 
-          This patch release addresses the final iOS issues found during on-device testing:
+          This is a big alpha update that wraps up our planned graphics upgrades and brings in the new launcher, mod support, and online Friend Rescues.
 
-          - Touch navigation works throughout the settings overlay and returns cleanly to gameplay.
-          - Hybrid view keeps Ground Mode character scenes as the main image through dialogue and pauses between lines.
-          - Chapter cards promote the bottom screen when the top screen is blank, and short-lived scene-state gaps no longer switch focus back to the background.
+          ### Highlights
 
-          This builds on v0.2.2, which added the configurable FPS meter and the Milestone 3 graphics, runtime, and settings features. All packages are ROM-free; provide your own legally dumped Explorers of Sky ROM. Desktop release packages execute cartridge code at runtime.
+          - **Online Friend Rescue Board (in-game):** Faint in a dungeon? You can now post a rescue request online right from the in-game settings menu—similar to *Rescue Team DX*. Other players can browse requests, claim one, and send back a rescue code. Classic rescue passwords still work offline anytime.
+          - **New Desktop Launcher:** A cleaner, easier-to-use launcher on Mac, Windows, and Linux lets you pick your game file, tweak settings, manage mods, and keep your saves organized in one place.
+          - **Smoother Motion on Fast Screens (120Hz+):** Cameras and characters now glide smoothly between frames in both dungeons and town/story scenes on high-refresh-rate displays.
+          - **Better Widescreen & Upgraded Visuals:**
+            - Expanded 21:9 ultrawide dungeon views with fewer visual glitches near the screen edges.
+            - Better handling of zoomed, rotated, and full-screen artwork scenes in widescreen.
+            - Upgraded Mac display shaders for sharper pixel art, optional retro screen effects, and nicer weather lighting.
+          - **Easy Mod Support:** Drop supported asset mods (like custom music, sprites, portraits, or text) into your mods folder and turn them on without rebuilding the game. Bigger ROM hacks that change game code can also be prepared separately so your regular saves stay safe.
 
-          All four platform packages pass their automated build/package checks. The iOS touch and hybrid scene changes were verified on an iPhone 17 Pro.
+          ### Good to know
+
+          - **This is an alpha build.** Most features are tested and working, but you may still run into the occasional rough edge.
+          - **No game included:** You'll need to provide your own legally dumped *Pokémon Mystery Dungeon: Explorers of Sky* `.nds` file (USA or Europe).
+          - **Coming next:** Choosing your language in the game's options menu for European copies, iCloud save sync between iPhone/iPad and Mac, and extra graphics backend support for Windows/Linux.
           EOF
           release_flags=(--verify-tag)
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then
