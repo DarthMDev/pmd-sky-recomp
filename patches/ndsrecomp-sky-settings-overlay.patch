@@ -436,7 +436,7 @@ index 73d919e..a82475a 100644
          ticks.draw += SDL_GetPerformanceCounter() - start;
          start = SDL_GetPerformanceCounter();
          review_present_renderer(renderer,0);
-@@ -2373,11 +2527,77 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
+@@ -2373,11 +2527,78 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
  
  } // namespace
  
@@ -493,7 +493,8 @@ index 73d919e..a82475a 100644
 +        }
 +        options.adaptive_hud_anchor = true;
 +        nds_gpu2d_set_adaptive_hud_anchor(true,
-+                                          options.adaptive_hud_center_width);
++                                          options.adaptive_hud_center_width,
++                                          true);
 +    }
 +    if (options.adaptive_screens & NDS_ADAPTIVE_TOP) {
 +        const uint16_t requested_width =

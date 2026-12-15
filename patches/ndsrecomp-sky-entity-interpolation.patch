@@ -234,7 +234,7 @@ index 158008d..385baf2 100644
 +            for (int ty = 0; ty < object_taps_y; ++ty) {
 +                for (int tx = 0; tx < object_taps_x; ++tx) {
 +                    render_obj_line(u, 0, y, moved_objects[ty * 2 + tx].data(),
-+                        output_width, oam, palette, vram, nullptr, false, true, offsets, tx, ty);
++                        output_width, oam, palette, vram, nullptr, -1, -1, false, true, offsets, tx, ty);
 +                }
 +            }
 +        }
