@@ -1,24 +1,20 @@
-diff --git a/recompiler/tests/flat_execution_probe.cpp b/recompiler/tests/flat_execution_probe.cpp
-index 48da1a9..956da06 100644
---- a/recompiler/tests/flat_execution_probe.cpp
-+++ b/recompiler/tests/flat_execution_probe.cpp
-@@ -73,6 +73,7 @@ extern "C" void nds_region_finish(uint32_t single_step,uint32_t) {
- extern "C" void runtime_note_code_write() {
-     ++code_writes;if(invalidate)g_nds_fast_limit=0;
- }
-+extern "C" void runtime_note_code_write_pages(const uint32_t*,uint32_t) { runtime_note_code_write(); }
- extern "C" void runtime_note_live_write(uint32_t,uint32_t,uint32_t,uint32_t) {}
- extern "C" uint32_t runtime_code_cycles(uint32_t pc) {g_last_code_pc[0]=pc;return 1;}
- extern "C" uint32_t runtime_mem_cycles_slow(uint32_t a,uint32_t,uint32_t) {g_last_data_addr[0]=a;return 1;}
 diff --git a/runner/src/debug_server.cpp b/runner/src/debug_server.cpp
-index bf4ffb2..3b45382 100644
+index 72437c1..66d7aa7 100644
 --- a/runner/src/debug_server.cpp
 +++ b/runner/src/debug_server.cpp
-@@ -1557,10 +1557,20 @@ std::string handle(const std::string& line) {
-     // is it costing? Asked before trusting a table, and the answer carries the
+@@ -1600,11 +1600,27 @@ std::string handle(const std::string& line) {
      // observer's own measured overhead.
      if (cmd == "hostprof_status") return nds_hostprof_status_json();
+     if (cmd == "headroom") return nds_headroom_json(json_bool(line,"records",false));
+-    if (cmd == "native_invalidations") return nds_arm9_native_invalidations_json();
 -    if (cmd == "arm9_native_compilations") return nds_arm9_native_compilation_json(json_bool(line,"reset",false));
++    if (cmd == "native_invalidations") {
++#if defined(NDS_ARM9_DYNARMIC)
++        return nds_arm9_native_invalidations_json();
++#else
++        return "{\"available\":false}";
++#endif
++    }
 +    if (cmd == "arm9_native_compilations") {
 +#if defined(NDS_ARM9_DYNARMIC)
 +        return nds_arm9_native_compilation_json(json_bool(line,"reset",false));
@@ -36,6 +32,18 @@ index bf4ffb2..3b45382 100644
      }
      if (cmd == "arm9_native" || cmd == "arm9_native_census") {
  #if defined(NDS_ARM9_DYNARMIC)
+diff --git a/runner/src/io.h b/runner/src/io.h
+index 9c6a4ac..1875675 100644
+--- a/runner/src/io.h
++++ b/runner/src/io.h
+@@ -7,6 +7,7 @@
+ 
+ #pragma once
+ 
++#include <cstddef>
+ #include <cstdint>
+ 
+ #include "cartridge_config.h"
 diff --git a/runner/src/live_overlay_platform.cpp b/runner/src/live_overlay_platform.cpp
 index 45b561e..c7a75fa 100644
 --- a/runner/src/live_overlay_platform.cpp

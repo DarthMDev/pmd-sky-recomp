@@ -1,7 +1,8 @@
 diff --git a/runner/CMakeLists.txt b/runner/CMakeLists.txt
+index 6957cc5..5f3e205 100644
 --- a/runner/CMakeLists.txt
 +++ b/runner/CMakeLists.txt
-@@ -1132,7 +1132,9 @@
+@@ -1275,7 +1275,9 @@ endif()
  # SDL is a host-only presentation layer. SDL3 is the default runtime frontend;
  # SDL2 and a no-frontend headless build are explicit compatibility choices.
  if(NDS_SDL_BACKEND STREQUAL "SDL3")
@@ -12,22 +13,50 @@ diff --git a/runner/CMakeLists.txt b/runner/CMakeLists.txt
      if(NOT TARGET SDL3::SDL3)
          message(FATAL_ERROR "NDS_SDL_BACKEND=SDL3 requires target SDL3::SDL3")
      endif()
-
+diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
+index 8177ffd..322395f 100644
+--- a/runner/src/frontend.cpp
++++ b/runner/src/frontend.cpp
+@@ -2656,6 +2656,10 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+         SDL_Quit();
+         return 1;
+     }
++#if defined(SKY_IOS)
++    extern void sky_show_game_controls(SDL_Window*);
++    sky_show_game_controls(presentation.windows[0]);
++#endif
+     const int bottom_logical_width = presentation.separate
+         ? presentation.screen_widths[1]
+         : presentation.canvas_width;
+@@ -3891,6 +3895,12 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+             }
+ #endif
+             convert_mouse_event_to_logical_coordinates(event, presentation);
++#if defined(SKY_IOS)
++            if (event.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
++                nds_io_flush_cartridge_save();
++                nds_io_flush_firmware_save();
++            }
++#endif
+             if (event.type == SDL_QUIT) {
+                 release_relative_mouse();
+                 running = false;
 diff --git a/runner/src/main.cpp b/runner/src/main.cpp
+index e354dc7..baba2c9 100644
 --- a/runner/src/main.cpp
 +++ b/runner/src/main.cpp
-@@ -345,6 +345,10 @@
-
+@@ -362,6 +362,10 @@ std::filesystem::path exe_dir_from_argv(const char* argv0) {
+ 
  }  // namespace
-
+ 
 +#if defined(SKY_IOS)
 +#include "RomCompiler.h"
 +int sky_run(int argc, char** argv) {
 +#else
  int main(int argc, char** argv) {
-     // stderr is the runner's diagnostic stream and is read from files by
-     // harnesses and field-bundle collectors. Under Windows UCRT a redirected
-@@ -354,6 +358,7 @@
+     std::atexit(nds_path_audit_report);
+     std::atexit(nds_headroom_report);
+@@ -398,6 +402,7 @@ int main(int argc, char** argv) {
      // cost the session an hour of phantom debugging. Unbuffered is what the C
      // standard promises for stderr anyway; pay the syscall per line.
      setvbuf(stderr, nullptr, _IONBF, 0);
@@ -35,7 +64,7 @@ diff --git a/runner/src/main.cpp b/runner/src/main.cpp
      // Calibrate the dispatch-cost tick source before anything can dispatch.
      // It is lazily self-calibrating as a fallback, but the lazy path would
      // spend its calibration spin inside whichever dispatch happened to be
-@@ -392,8 +397,10 @@
+@@ -436,8 +441,10 @@ int main(int argc, char** argv) {
                       "refusing to start: Winsock initialization failed\n");
          return 1;
      }
@@ -43,10 +72,10 @@ diff --git a/runner/src/main.cpp b/runner/src/main.cpp
      std::atexit(nds_net_platform_shutdown);
      std::atexit(live_overlay_shutdown);
 +#endif
-
+ 
      std::string dir = "bios";
      std::string rom_path;
-@@ -1749,6 +1756,19 @@
+@@ -1839,6 +1846,19 @@ int main(int argc, char** argv) {
          rom_sha1 = gba::sha1(rom.data(), rom.size()).hex();
          std::fprintf(stderr, "[load] cartridge: %zu bytes, SHA-1 %s\n",
                       rom.size(), rom_sha1.c_str());
@@ -66,12 +95,12 @@ diff --git a/runner/src/main.cpp b/runner/src/main.cpp
          if (!frontend_options.expected_rom_sha1.empty() &&
              rom_sha1 != frontend_options.expected_rom_sha1) {
              std::fprintf(stderr,
-@@ -2376,11 +2396,15 @@
+@@ -2588,11 +2608,15 @@ int main(int argc, char** argv) {
          // the socket, commands execute on the frontend thread between frames
          // via debug_pump(). Execution stays frontend-owned (run_to_* are
          // rejected); queries, rings, and touch/keys injection are live.
 +#if !defined(SKY_IOS)
-         debug_set_reset_fn(boot);
+         debug_set_reset_fn(reset_machine);
          debug_pump_start(port);
 +#endif
          std::fprintf(stderr, "[run] interactive SDL mode from reset\n");
@@ -83,23 +112,24 @@ diff --git a/runner/src/main.cpp b/runner/src/main.cpp
          // written the hostprof bundle), so the dump covers the whole session
          // including its last frames.
 diff --git a/runner/src/tier3.cpp b/runner/src/tier3.cpp
+index 6689ae0..7c87204 100644
 --- a/runner/src/tier3.cpp
 +++ b/runner/src/tier3.cpp
-@@ -27,6 +27,10 @@
- #include "coverage_manifest.h"
+@@ -28,6 +28,10 @@
  #include "live_overlay.h"
  #include "emu_profile.h"
-+
+ 
 +#if defined(SKY_IOS)
 +#include "RomCompiler.h"
 +#endif
-
++
  using armv4t::CPUState;
  using armv4t::PackedCpuStateView;
-@@ -449,9 +453,15 @@
+ using armv4t::Interpreter;
+@@ -446,9 +450,15 @@ static void tier3_run_impl(uint32_t /*entry*/, bool single_step) {
          // is applied below only when the instruction does not branch.
          const uint32_t code_correction = runtime_code_cycles(pc & ~1u);
-
+ 
 +#if defined(SKY_IOS)
 +        Instr in = sky_decode_instruction(
 +            fetch_addr, thumb ? g_bus.read16(fetch_addr) : g_bus.read32(fetch_addr),
@@ -112,30 +142,3 @@ diff --git a/runner/src/tier3.cpp b/runner/src/tier3.cpp
          const bool condition_passed = Interpreter::cond_passes(in.cond, ic.cpsr);
          const bool traced =
              g_runtime_deep_trace &&
-diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
---- a/runner/src/frontend.cpp
-+++ b/runner/src/frontend.cpp
-@@ -2226,6 +2226,10 @@
-         SDL_Quit();
-         return 1;
-     }
-+#if defined(SKY_IOS)
-+    extern void sky_show_game_controls(SDL_Window*);
-+    sky_show_game_controls(presentation.windows[0]);
-+#endif
-     const int bottom_logical_width = presentation.separate
-         ? presentation.screen_widths[1]
-         : presentation.canvas_width;
-@@ -3260,6 +3264,12 @@
-         SDL_Event event{};
-         while (SDL_PollEvent(&event)) {
-             convert_mouse_event_to_logical_coordinates(event, presentation);
-+#if defined(SKY_IOS)
-+            if (event.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
-+                nds_io_flush_cartridge_save();
-+                nds_io_flush_firmware_save();
-+            }
-+#endif
-             if (event.type == SDL_QUIT) {
-                 release_relative_mouse();
-                 running = false;

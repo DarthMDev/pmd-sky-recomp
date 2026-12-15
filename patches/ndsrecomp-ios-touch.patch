@@ -1,27 +1,18 @@
 diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
+index 322395f..ebf8e3c 100644
 --- a/runner/src/frontend.cpp
 +++ b/runner/src/frontend.cpp
-@@ -1088,6 +1088,9 @@
-                     queue_error = true;
-                     return audio_queue_count(device, queue);
-                 }
-+#if defined(SKY_IOS)
-+                SDL_PumpEvents();
-+#endif
-                 SDL_Delay(1);
-             }
-         }
-@@ -1104,6 +1107,9 @@
-     while (throttle && queued > pace_floor) {
-         // Spend existing audio pacing slack preparing qualified native code.
-         // Guest CPUs remain paused; under load/no slack demand execution wins.
+@@ -1022,6 +1022,9 @@ struct NativeAudioSink {
+     bool pacing = false;
+     uint32_t count() { return audio_queue_count(device, queue); }
+     void wait() {
 +#if defined(SKY_IOS)
 +        SDL_PumpEvents();
 +#endif
-         if (!nds_arm9_native_prepare_idle(1000)) SDL_Delay(1);
-         queued = audio_queue_count(device, queue);
+         // Source exhaustion begins pacing slack; full-block waits remain idle.
+         if (!pacing || !nds_arm9_native_prepare_idle(1000)) SDL_Delay(1);
      }
-@@ -2716,12 +2722,27 @@
+@@ -2999,12 +3002,27 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
      // everywhere), kept separate from button-event state so a wobbling
      // stick never fights explicit D-pad presses.
      uint16_t stick_pressed = 0;
@@ -52,7 +43,7 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
      publish_keys();
      nds_set_touch(0, 0, false);
      bool running = true;
-@@ -3207,10 +3228,7 @@
+@@ -3481,10 +3499,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
          g_input_debug.stick_pressed = stick_pressed;
          g_input_debug.pad_engaged = mph_prime_pad_engaged ? 1 : 0;
          g_input_debug.pad_aim_writes = mph_pad_aim_writes;
@@ -64,7 +55,7 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
          g_input_debug.relative_direct_writes = relative_direct_writes;
          g_input_debug.mph_prime_key_downs = mph_prime_key_downs;
          g_input_debug.mph_prime_mouse_downs = mph_prime_mouse_downs;
-@@ -3511,6 +3529,10 @@
+@@ -3909,6 +3924,10 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                  release_relative_mouse();
                  running = false;
              }
@@ -75,9 +66,9 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
              if (sdl_window_event_is(event, SDL_EVENT_WINDOW_FOCUS_LOST) &&
                  is_presentation_window(event.window.windowID)) {
                  const int index =
-@@ -4406,6 +4428,12 @@
-                 publish_keys();
-             }
+@@ -4762,6 +4781,12 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+             if (scripted.aim_x || scripted.aim_y)
+                 nds_title_patches_apply_mph_mouse_delta(scripted.aim_x, scripted.aim_y);
          }
 +#if defined(SKY_IOS)
 +        // Sync native touch routing with actual menu visibility, including Back
@@ -87,20 +78,19 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
 +#endif
          publish_input_debug();
  
-         // Quit/control requests are resolved while the producer is joined.
-@@ -4478,9 +4506,24 @@
+         presented_virtual_stylus=mph_prime_virtual_stylus||generic_virtual_stylus;
+@@ -4855,9 +4880,24 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
              const uint64_t now = scheduler_system_timestamp();
              const uint64_t next_frame =
                  (now / kSystemCyclesPerFrame + 1u) * kSystemCyclesPerFrame;
--            while (running && scheduler_system_timestamp() < next_frame &&
--                   !(scheduler_cpu_terminal_halted(0) && scheduler_cpu_terminal_halted(1)))
 +#if defined(SKY_IOS)
 +            // UIKit shares this thread. Give it a chance to deliver touches
 +            // during slow guest frames, and apply them at a scheduler boundary.
 +            const uint64_t touch_poll_interval = frequency / 250; // 4 ms
 +            uint64_t next_touch_poll = phase0 + touch_poll_interval;
 +#endif
-+            while (running && scheduler_system_timestamp() < next_frame &&
+             while (running && scheduler_system_timestamp() < next_frame &&
+-                   !(scheduler_cpu_terminal_halted(0) && scheduler_cpu_terminal_halted(1)))
 +                   !(scheduler_cpu_terminal_halted(0) && scheduler_cpu_terminal_halted(1))) {
                  scheduler_run_round();
 +#if defined(SKY_IOS)
@@ -112,6 +102,6 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
 +                }
 +#endif
 +            }
+             nds_headroom_stage(NDS_HEADROOM_OTHER);
          }
          // A real DS power-off is an application lifecycle request, not a
-         // debuggable terminal halt. Leave before presenting the powered-down

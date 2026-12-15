@@ -10,10 +10,9 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TP_DIR="${SKY_THIRD_PARTY_DIR:-${REPO_ROOT}/third_party}"
 
 NDSRECOMP_URL="https://github.com/RetroPortingToolKit/ndsrecomp.git"
-NDSRECOMP_SHA="54967a4e26bcd6ad46445d51bab3214decc3fd59"
-# ndsrecomp's gitlink predates mstan/arm-recomp-core#8 (MSVC std::popcount).
+NDSRECOMP_SHA="88113ded044a0c2858d579ec89c73bac5aa20d65"
 ARM_CORE_SUBMODULE="external/arm-recomp-core"
-ARM_CORE_SHA="a52db07db5c0d920a34de7148874a3176195ee69"
+ARM_CORE_SHA="dfce4f946f2e6e07151eab24920b3f789a46ae3b"
 
 PMDSKY_DEBUG_URL="https://github.com/UsernameFodder/pmdsky-debug.git"
 PMDSKY_DEBUG_SHA="64979c3df12d59dfc6788140fc1eca4c36ef2a5c"
@@ -121,7 +120,11 @@ apply_patches() (
     )"
     while IFS= read -r file; do
         mkdir -p "${stage}/$(dirname "${file}")"
-        cp -p "${ndsrecomp}/${file}" "${stage}/${file}"
+        if [[ "${file}" == "runner/src/frontend.cpp" || "${file}" == "runner/src/frontend.h" ]]; then
+            tr -d '\r' < "${ndsrecomp}/${file}" > "${stage}/${file}"
+        else
+            cp -p "${ndsrecomp}/${file}" "${stage}/${file}"
+        fi
     done <<< "${files}"
 
     # Check the top of the stack first. Later patches can change the lines
@@ -145,7 +148,11 @@ apply_patches() (
     # so unrelated local edits in other files are preserved during patch upgrades.
     for file in "${failed_files[@]}"; do
         mkdir -p "${stage}/$(dirname "${file}")"
-        git -C "${ndsrecomp}" show "HEAD:${file}" > "${stage}/${file}"
+        if [[ "${file}" == "runner/src/frontend.cpp" || "${file}" == "runner/src/frontend.h" ]]; then
+            git -C "${ndsrecomp}" show "HEAD:${file}" | tr -d '\r' > "${stage}/${file}"
+        else
+            git -C "${ndsrecomp}" show "HEAD:${file}" > "${stage}/${file}"
+        fi
     done
     rm -f "${stage}/.git/index"
     git -C "${stage}" add --all
@@ -210,7 +217,13 @@ pin_arm_core() {
 }
 
 clone_and_pin "ndsrecomp" "${NDSRECOMP_URL}" "${NDSRECOMP_SHA}"
-git -C "${TP_DIR}/ndsrecomp" submodule update --init --recursive -- third_party/freebios
+git -C "${TP_DIR}/ndsrecomp" submodule update --init --recursive -- \
+    third_party/freebios \
+    external/recomp-audio-core \
+    external/recomp-persistence-core \
+    external/recomp-input-core \
+    external/recomp-diagnostics-core \
+    external/recomp-mod-core
 pin_arm_core "${TP_DIR}/ndsrecomp"
 git -C "${TP_DIR}/ndsrecomp" submodule foreach --quiet --recursive \
     'git ls-files --deleted -z | git checkout-index -z --stdin'

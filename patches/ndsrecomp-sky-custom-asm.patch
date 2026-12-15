@@ -1,8 +1,8 @@
 diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
-index 835e2eb..8eab022 100644
+index 2517e4d..870c209 100644
 --- a/runner/src/frontend.cpp
 +++ b/runner/src/frontend.cpp
-@@ -2421,9 +2421,10 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -2647,9 +2647,10 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
          : !options.savestate_rom_sha1.empty()
              ? options.savestate_rom_sha1
              : options.expected_rom_sha1;
@@ -14,7 +14,7 @@ index 835e2eb..8eab022 100644
      if (pmd_sky_rom) {
          options.adaptive_supported = NDS_ADAPTIVE_TOP;
          const uint16_t saved_width =
-@@ -2874,6 +2875,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -3134,6 +3135,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
      auto applied_aspect_ratio = settings_overlay.GetState().aspect_ratio;
      auto applied_hud_layout = settings_overlay.GetState().hud_layout;
      presentation.single_screen =
@@ -22,7 +22,7 @@ index 835e2eb..8eab022 100644
          applied_hud_layout == skyrecomp::gpu2d::HudLayoutMode::SingleScreenModern;
      if (presentation.single_screen) {
          apply_single_screen_presentation(presentation, true);
-@@ -4157,6 +4159,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -4493,6 +4495,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
          if (sky_state.hud_layout != applied_hud_layout) {
              applied_hud_layout = sky_state.hud_layout;
              presentation.single_screen =
@@ -30,7 +30,7 @@ index 835e2eb..8eab022 100644
                  applied_hud_layout ==
                  skyrecomp::gpu2d::HudLayoutMode::SingleScreenModern;
              presentation.bottom_main = false;
-@@ -4839,9 +4842,9 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -5222,9 +5225,9 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
          // LCD available for the map and touchscreen menus.
          const auto& frame_sky_state = settings_overlay.GetState();
          const bool single_screen_frame =
@@ -43,10 +43,10 @@ index 835e2eb..8eab022 100644
          const bool game_on_bottom = sky_dungeon && sky_game_screen == 1;
          const int game_screen = game_on_bottom ? 1 : 0;
 diff --git a/runner/src/frontend.h b/runner/src/frontend.h
-index effaab0..2596ac5 100644
+index c3fdcbe..25324e5 100644
 --- a/runner/src/frontend.h
 +++ b/runner/src/frontend.h
-@@ -321,6 +321,7 @@ struct NdsFrontendOptions {
+@@ -333,6 +333,7 @@ struct NdsFrontendOptions {
      std::string savestate_build_id;
      std::string savestate_rom_sha1;
      std::string title_rom_sha1;
@@ -55,10 +55,10 @@ index effaab0..2596ac5 100644
      // the existing key/value file when the launcher passes this path.
      std::string runtime_settings_path;
 diff --git a/runner/src/main.cpp b/runner/src/main.cpp
-index ba8c658..4592c18 100644
+index ec6db7a..258c8b5 100644
 --- a/runner/src/main.cpp
 +++ b/runner/src/main.cpp
-@@ -446,6 +446,7 @@ int main(int argc, char** argv) {
+@@ -491,6 +491,7 @@ int main(int argc, char** argv) {
      std::string cli_runtime_settings_path;
      std::string cli_mods_manifest;
      std::string cli_mods_dir;
@@ -66,7 +66,7 @@ index ba8c658..4592c18 100644
      // beads-yjp.28: where the Tier-3 coverage manifest lands. Empty means
      // "derive it" (next to the save, else next to the ROM). Written on every
      // exit path, with no flag required, so a player's ordinary session yields
-@@ -544,6 +545,8 @@ int main(int argc, char** argv) {
+@@ -617,6 +618,8 @@ int main(int argc, char** argv) {
                  return 2;
              }
              cli_mods_dir = argv[++i];
@@ -75,15 +75,15 @@ index ba8c658..4592c18 100644
          } else if (a == "--coverage-manifest" && i + 1 < argc) {
              cli_coverage_manifest = argv[++i];
          } else if (a == "--no-coverage-manifest") {
-@@ -728,6 +731,7 @@ int main(int argc, char** argv) {
-                 "[--diagnostics-interval-ms ms] "
+@@ -812,6 +815,7 @@ int main(int argc, char** argv) {
+                 "--input-script FILE --exit-at-frame N] (headless capture, implies --interactive) "
                  "[--runtime-settings-path FILE] "
                  "[--mods-manifest FILE|--mods-dir DIR] "
 +                "[--disable-sky-hooks] "
                  "[--coverage-manifest out.json|--no-coverage-manifest] "
                  "[--firmware-path firmware.bin] "
-                 "[--firmware-state-path mutable-firmware.bin] "
-@@ -1848,6 +1852,23 @@ int main(int argc, char** argv) {
+                 "[--bios7-path biosnds7.rom] [--bios9-path biosnds9.rom] "
+@@ -1938,6 +1942,23 @@ int main(int argc, char** argv) {
          }
      }
      frontend_options.title_rom_sha1 = rom_sha1;
@@ -105,5 +105,5 @@ index ba8c658..4592c18 100644
 +        }
 +    }
      std::string execution_error;
-     if (!nds_execution_model_select(cli_execution_model, rom_sha1, execution_error)) {
-         std::fprintf(stderr, "refusing to start: %s\n", execution_error.c_str());
+     if (cli_mods_manifest.empty() && cli_mods_dir.empty() && (!rom.empty() || !firmware_original.empty())) {
+         const auto catalog=cli_runtime_settings_path.empty()

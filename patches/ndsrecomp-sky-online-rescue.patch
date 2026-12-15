@@ -1,8 +1,8 @@
 diff --git a/runner/src/bus.cpp b/runner/src/bus.cpp
-index d9e6d41..5b7d3a8 100644
+index 6abc0eb..e47ebec 100644
 --- a/runner/src/bus.cpp
 +++ b/runner/src/bus.cpp
-@@ -630,6 +630,13 @@ void bus_dump_access_ring(uint32_t max_entries) {
+@@ -647,6 +647,13 @@ void bus_dump_access_ring(uint32_t max_entries) {
      }
  }
  
@@ -17,10 +17,10 @@ index d9e6d41..5b7d3a8 100644
      if (!name || !out) return false;
      if (std::strcmp(name, "mainram") == 0) {
 diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
-index 8eab022..074d6e8 100644
+index 870c209..cedd01e 100644
 --- a/runner/src/frontend.cpp
 +++ b/runner/src/frontend.cpp
-@@ -217,6 +217,7 @@ void observe_top_black_bands(const uint32_t* pixels, uint64_t frame,
+@@ -228,6 +228,7 @@ void observe_top_black_bands(const uint32_t* pixels, uint64_t frame,
  
  #include "ui/guest_ui_state.hpp"
  #include "ui/settings_overlay.hpp"
@@ -28,7 +28,7 @@ index 8eab022..074d6e8 100644
  #include "camera/dungeon_entities.hpp"
  #include "ui/remaster_hud.hpp"
  #if defined(SKY_HAVE_METAL_HD)
-@@ -1288,8 +1289,9 @@ const uint32_t* runtime_menu_overlay(RecompRuntimeUi* ui,
+@@ -1266,8 +1267,9 @@ const uint32_t* runtime_menu_overlay(RecompRuntimeUi* ui,
                                       const uint32_t* pixels,
                                       int width,
                                       int height) {
@@ -39,8 +39,8 @@ index 8eab022..074d6e8 100644
 +        !pixels || width <= 0 || height <= 0) {
          return pixels;
      }
-     static std::vector<uint32_t> surface;
-@@ -2851,6 +2853,48 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+     const size_t count = static_cast<size_t>(width) *
+@@ -3111,6 +3113,48 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                           settings_path.string().c_str());
          }
      }
@@ -89,7 +89,7 @@ index 8eab022..074d6e8 100644
      settings_overlay.BindRuntimeConsumers({
          .on_audio_settings_changed =
              [&audio_queue](int volume, bool muted) {
-@@ -2867,6 +2898,37 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -3127,6 +3171,37 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
              [&options](const skyrecomp::ui::BindingArray& bindings) {
                  options.keyboard_bindings = bindings;
              },
@@ -127,7 +127,7 @@ index 8eab022..074d6e8 100644
          .config_file_path = settings_path,
      });
      apply_sky_shader_filter(
-@@ -2880,15 +2942,6 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -3140,15 +3215,6 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
      if (presentation.single_screen) {
          apply_single_screen_presentation(presentation, true);
      }
@@ -143,7 +143,7 @@ index 8eab022..074d6e8 100644
      skyrecomp::shaders::WeatherShaderPipeline weather_pipeline(
          hud_region, skyrecomp::shaders::ShaderFilterPreset::Nearest, true);
      if (!presentation.gl_top) {
-@@ -3720,6 +3773,12 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -4078,6 +4144,12 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                      finish_runtime_menu_input(was_open);
                      continue;
                  }
@@ -156,10 +156,10 @@ index 8eab022..074d6e8 100644
                  RecompRuntimeUiInput menu_input{};
                  const bool known = runtime_menu_key_input(
                      scancode, &menu_input);
-@@ -4545,6 +4604,26 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
-         // Quit/control requests are resolved while the producer is joined.
-         // Never start another guest transaction after SDL_QUIT/window close.
-         if (!running) break;
+@@ -4909,6 +4981,26 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+                 presentation.screen_widths[0],presentation.screen_widths[1]);
+         }
+ #endif
 +        {
 +            const uint64_t rescue_now_ms = static_cast<uint64_t>(SDL_GetTicks());
 +            if (pmd_sky_rom) {
@@ -184,10 +184,10 @@ index 8eab022..074d6e8 100644
          const bool sky_midpoints_enabled = pmd_sky_rom && !cpu_handoff &&
              interpolation_active && !turbo_active &&
 diff --git a/runner/src/frontend.h b/runner/src/frontend.h
-index 2596ac5..dfd1f09 100644
+index 25324e5..c36ed6d 100644
 --- a/runner/src/frontend.h
 +++ b/runner/src/frontend.h
-@@ -322,6 +322,9 @@ struct NdsFrontendOptions {
+@@ -334,6 +334,9 @@ struct NdsFrontendOptions {
      std::string savestate_rom_sha1;
      std::string title_rom_sha1;
      bool disable_sky_hooks = false;
@@ -198,10 +198,10 @@ index 2596ac5..dfd1f09 100644
      // the existing key/value file when the launcher passes this path.
      std::string runtime_settings_path;
 diff --git a/runner/src/main.cpp b/runner/src/main.cpp
-index 4592c18..0fcfc63 100644
+index 258c8b5..129b02a 100644
 --- a/runner/src/main.cpp
 +++ b/runner/src/main.cpp
-@@ -447,6 +447,9 @@ int main(int argc, char** argv) {
+@@ -492,6 +492,9 @@ int main(int argc, char** argv) {
      std::string cli_mods_manifest;
      std::string cli_mods_dir;
      bool cli_disable_sky_hooks = false;
@@ -211,7 +211,7 @@ index 4592c18..0fcfc63 100644
      // beads-yjp.28: where the Tier-3 coverage manifest lands. Empty means
      // "derive it" (next to the save, else next to the ROM). Written on every
      // exit path, with no flag required, so a player's ordinary session yields
-@@ -547,6 +550,12 @@ int main(int argc, char** argv) {
+@@ -620,6 +623,12 @@ int main(int argc, char** argv) {
              cli_mods_dir = argv[++i];
          } else if (a == "--disable-sky-hooks") {
              cli_disable_sky_hooks = true;
@@ -224,15 +224,15 @@ index 4592c18..0fcfc63 100644
          } else if (a == "--coverage-manifest" && i + 1 < argc) {
              cli_coverage_manifest = argv[++i];
          } else if (a == "--no-coverage-manifest") {
-@@ -732,6 +741,7 @@ int main(int argc, char** argv) {
+@@ -816,6 +825,7 @@ int main(int argc, char** argv) {
                  "[--runtime-settings-path FILE] "
                  "[--mods-manifest FILE|--mods-dir DIR] "
                  "[--disable-sky-hooks] "
 +                "[--rescue-endpoint URL] [--rescue-offline] [--rescue-state-path FILE] "
                  "[--coverage-manifest out.json|--no-coverage-manifest] "
                  "[--firmware-path firmware.bin] "
-                 "[--firmware-state-path mutable-firmware.bin] "
-@@ -1853,6 +1863,8 @@ int main(int argc, char** argv) {
+                 "[--bios7-path biosnds7.rom] [--bios9-path biosnds9.rom] "
+@@ -1943,6 +1953,8 @@ int main(int argc, char** argv) {
      }
      frontend_options.title_rom_sha1 = rom_sha1;
      frontend_options.disable_sky_hooks = cli_disable_sky_hooks;
@@ -241,7 +241,7 @@ index 4592c18..0fcfc63 100644
      const bool sky_clean_rom =
          rom_sha1 == "5fa96ca8d8dd6405d6cd2bad73ed68bc73a9d152" ||
          rom_sha1 == "c838a5adf1ed32d2da8454976e5b1a1aa189c139";
-@@ -1887,6 +1899,11 @@ int main(int argc, char** argv) {
+@@ -2032,6 +2044,11 @@ int main(int argc, char** argv) {
              save_path = derived.string();
          }
      }
@@ -254,13 +254,13 @@ index 4592c18..0fcfc63 100644
          rom_path.empty()
              ? std::string()
 diff --git a/runner/src/state.h b/runner/src/state.h
-index a427282..2f57f32 100644
+index 69c496b..a4cd43a 100644
 --- a/runner/src/state.h
 +++ b/runner/src/state.h
-@@ -130,6 +130,7 @@ struct BusRegion {
-     uint32_t len;
- };
- bool bus_get_region(const char* name, BusRegion* out);
+@@ -132,6 +132,7 @@ bool bus_mod_resolve_ram(int cpu, uint32_t address, uint32_t size,
+                          const char** region, uint32_t* offset);
+ bool bus_mod_write_region(const char* region, uint32_t offset,
+                           const uint8_t* bytes, uint32_t size);
 +bool bus_get_writable_main_ram(uint8_t** ptr_out, uint32_t* len_out);
  uint8_t bus_debug_read8(int cpu, uint32_t addr);
  // ARM7-owned hardware bus masters (currently the SPU fetch/capture engines)
