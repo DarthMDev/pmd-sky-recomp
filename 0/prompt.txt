@@ -1,0 +1,37 @@
+we got all of milestone 3 remaining additions now? and milestone 4 tasks done? if so lets push out the next alpha release with the release notes simplified for non techie's
+
+---
+
+so this allows for rom hacks to be used in recomp?
+
+---
+
+use gh to push the release lol
+
+---
+
+figure out why is failing and fix it pls
+
+---
+
+oh anything useful from https://github.com/RetroPortingToolKit/ndsrecomp that we didnt have before (its been a while since we updated it)
+
+---
+
+lets do a dedicated ndsrecomp bump branch/pr and we'll put this on a patch release
+
+---
+
+keep going with rebase and refactor based on what we want and what genuinely benefits us
+
+---
+
+how is pip enabled?
+
+---
+
+take a screenshot on how it looks in a save state
+
+---
+
+yes
