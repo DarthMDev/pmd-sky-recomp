@@ -833,7 +833,7 @@ index 84cfee5..c5f5501 100644
 +    std::array<uint8_t, 0x4000> obj_vram{}, bg_vram{};
 +    std::array<uint16_t, 64 * 32> tiles{};
 +    reset_obj_fixture(obj_vram);
-+    g_powercontrol = 0x8002u;
++    g_test_powercontrol = 0x8002u;
 +    g_view.bg[0] = bg_vram.data();
 +    std::fill_n(bg_vram.data() + 32, 32, 0x21u);
 +    std::fill_n(bg_vram.data() + 64, 32, 0x33u);

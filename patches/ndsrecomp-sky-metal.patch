@@ -92,8 +92,8 @@ index ebf8e3c..39c2b6b 100644
 +#if defined(SKY_HAVE_METAL_HD)
 +    if (presentation.uses_metal(screen)) {
 +        auto& metal = presentation.metal[presentation.separate ? screen : 0];
-+        if (metal->Draw(destination, pixels, source_rect.w, source_rect.h,
-+                        presentation.shader_filter, weather)) return;
++        if (opacity == 255 && metal->Draw(destination, pixels, source_rect.w, source_rect.h,
++                                          presentation.shader_filter, weather)) return;
 +        if (weather) {
 +            static std::vector<uint32_t> fallback;
 +            fallback.assign(pixels, pixels + source_rect.w * source_rect.h);
