@@ -111,7 +111,7 @@ index 39c2b6b..61fea8f 100644
                      }
                  }
 @@ -5276,49 +5318,81 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
-                 set_render_logical_size(presentation.renderers[0], layout_w, kScreenHeight * 2);
+                 set_render_logical_size(presentation.renderers[0], layout_w, presentation.pip ? kScreenHeight : kScreenHeight * 2);
              }
          }
 -        // At most ONE synthetic frame, presented ahead of the real one, so

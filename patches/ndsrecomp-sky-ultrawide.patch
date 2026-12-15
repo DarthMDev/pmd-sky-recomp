@@ -738,7 +738,7 @@ index 6d60aa4..8177ffd 100644
              if (layout_w != presentation.canvas_width) {
                  presentation.canvas_width = layout_w;
 -                apply_single_screen_presentation(presentation, true);
-+                set_render_logical_size(presentation.renderers[0], layout_w, kScreenHeight * 2);
++                set_render_logical_size(presentation.renderers[0], layout_w, presentation.pip ? kScreenHeight : kScreenHeight * 2);
              }
          }
          // At most ONE synthetic frame, presented ahead of the real one, so
@@ -1101,14 +1101,6 @@ diff --git a/runner/tests/gpu2d_window_test.cpp b/runner/tests/gpu2d_window_test
 index fd59eff..18104d8 100644
 --- a/runner/tests/gpu2d_window_test.cpp
 +++ b/runner/tests/gpu2d_window_test.cpp
-@@ -23,6 +23,7 @@ bool g_capture_reference_override = false;
- std::array<uint8_t, 0x20000> g_capture_bank{};
- bool g_lcdc_mapped = false;
- uint16_t g_3d_output_width = 256;
-+uint16_t g_powercontrol = 0x8002u;
- uint64_t g_wide_line_reads = 0;
- uint64_t g_native_line_reads = 0, g_attribute_line_reads = 0, g_capture_line_reads = 0;
- bool g_3d_visible = true;
 @@ -985,6 +986,76 @@ bool test_adaptive_affine_tiles() {
      return true;
  }
@@ -1125,7 +1117,7 @@ index fd59eff..18104d8 100644
 +
 +    nds_gpu2d_reset();
 +    reset_obj_fixture(obj_vram);
-+    g_powercontrol = 0x0002u; // Engine A feeds the bottom LCD.
++    g_test_powercontrol = 0x0002u; // Engine A feeds the bottom LCD.
 +    g_3d_output_width = width;
 +    g_3d_line.fill(0);
 +    g_3d_line[8] = rgb6(0x03E0u) | (31u << 24);
@@ -1148,7 +1140,7 @@ index fd59eff..18104d8 100644
 +    uint16_t actual_width = 0;
 +    const uint32_t* wide = nds_gpu2d_adaptive_framebuffer(
 +        1, &actual_width, NdsGpu2dScene::Dungeon, &map);
-+    if (actual_width != width) { g_powercontrol = 0x8002u; return false; }
++    if (actual_width != width) { g_test_powercontrol = 0x8002u; return false; }
 +    const uint32_t* native = nds_gpu2d_framebuffer(1);
 +    bool center_matches = true;
 +    for (int y = 0; y < 192; ++y) {
@@ -1178,7 +1170,7 @@ index fd59eff..18104d8 100644
 +    wide = nds_gpu2d_adaptive_framebuffer(1, &actual_width, NdsGpu2dScene::Dungeon, &map);
 +    const bool display_off_centered = actual_width == 342 &&
 +        wide[0] == 0xFF000000u && wide[341] == 0xFF000000u;
-+    g_powercontrol = 0x8002u;
++    g_test_powercontrol = 0x8002u;
 +    return routed && other_screen_centered && missing_map_centered &&
 +           width_change_safe && display_off_centered;
 +}
@@ -1186,15 +1178,6 @@ index fd59eff..18104d8 100644
  bool test_adaptive_window_x() {
      // HUD-sourced columns keep their native coordinate; margins clamp to the
      // nearest native edge column instead of wrapping through uint8_t.
-@@ -1233,7 +1304,7 @@ bool test_adaptive_helpers_match_serial() {
- }
- 
- // Minimal device implementations required by the production renderer object.
--uint16_t nds_powercontrol9() { return g_test_powercontrol; }
-+uint16_t nds_powercontrol9() { return g_powercontrol; }
- uint64_t nds_io_display_frame() { return 0; }
- uint16_t nds_io_vcount() { return 0; }
- void nds_gpu3d_sync_display_frame() {
 @@ -1531,6 +1602,7 @@ int main() {
      if (!test_adaptive_affine_bitmap(true, true)) return 27;
      if (!test_adaptive_affine_bitmap(true, false)) return 28;

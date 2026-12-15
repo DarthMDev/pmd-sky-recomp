@@ -334,7 +334,7 @@ index 73d919e..a82475a 100644
 +    int window_h = 0;
 +    SDL_GetWindowSize(presentation.windows[0], &window_w, &window_h);
 +    const int canvas_w = presentation.canvas_width;
-+    const int stacked_h = kScreenHeight * 2;
++    const int stacked_h = presentation.pip ? kScreenHeight : kScreenHeight * 2;
 +    const int logical_h = single_screen ? kScreenHeight : stacked_h;
 +    if (!fullscreen && window_w > 0 && window_h > 0) {
 +        const int scale = std::max(1, window_w / std::max(1, canvas_w));

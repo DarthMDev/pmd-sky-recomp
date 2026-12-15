@@ -146,9 +146,9 @@ index ebf8e3c..39c2b6b 100644
 +    if (!presentation.uses_metal(1)) upload_screen(presentation, 1, bottom_pixels, bottom_width);
      ticks.upload += SDL_GetPerformanceCounter() - start;
 +    const uint32_t* pixels[]{top_pixels, bottom_pixels};
-+    const auto render_lcd = [&](int screen, const SDL_Rect& destination) {
++    const auto render_lcd = [&](int screen, const SDL_Rect& destination, uint8_t opacity = 255) {
 +        render_screen(presentation, screen, destination, pixels[screen],
-+                      screen == weather_screen ? weather : nullptr);
++                      screen == weather_screen ? weather : nullptr, opacity);
 +    };
      if (!presentation.separate) {
          SDL_Renderer* renderer = presentation.renderers[0];
@@ -170,7 +170,7 @@ index ebf8e3c..39c2b6b 100644
              }
              draw_savestate_notice(renderer, main_rect, savestate_notice);
          } else {
-@@ -2498,11 +2561,12 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
+@@ -2498,11 +2561,11 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
                  draw_virtual_stylus(renderer, native_touch_rect(presentation, touch),
                                      virtual_stylus_x, virtual_stylus_y);
              };
@@ -179,10 +179,12 @@ index ebf8e3c..39c2b6b 100644
 +            render_lcd(int(placement.main_screen),
 +                       placement.main_screen ? bottom_rect : top_rect);
              if (placement.main_screen == 1) pointer();
-             render_screen(presentation, int(placement.main_screen ^ 1u),
-                           placement.main_screen ? top_rect : bottom_rect,
-+                          nullptr, nullptr,
-                           nds_screen_opacity(placement, placement.main_screen ^ 1u));
+-            render_screen(presentation, int(placement.main_screen ^ 1u),
+-                          placement.main_screen ? top_rect : bottom_rect,
+-                          nds_screen_opacity(placement, placement.main_screen ^ 1u));
++            render_lcd(int(placement.main_screen ^ 1u),
++                       placement.main_screen ? top_rect : bottom_rect,
++                       nds_screen_opacity(placement, placement.main_screen ^ 1u));
              if (placement.main_screen == 0) pointer();
              draw_savestate_notice(renderer,
 @@ -2525,7 +2589,7 @@ PresentationTicks present_screens(FrontendPresentation& presentation,

@@ -164,7 +164,7 @@ index 6b34b64..54bb14a 100644
              } else {
                  if (((options.adaptive_screens & NDS_ADAPTIVE_TOP) || native_hd) && !direct_present)
 @@ -5328,15 +5389,18 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
-                 set_render_logical_size(presentation.renderers[0], layout_w, kScreenHeight * 2);
+                 set_render_logical_size(presentation.renderers[0], layout_w, presentation.pip ? kScreenHeight : kScreenHeight * 2);
              }
          }
 +        // A cut skips the midpoint into this frame. Its validated OAM still

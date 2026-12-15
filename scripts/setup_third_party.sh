@@ -51,7 +51,13 @@ cache_valid() {
     pinned_checkout "ndsrecomp/${ARM_CORE_SUBMODULE}" "${ARM_CORE_SHA}" || return 1
     pinned_checkout pmdsky-debug "${PMDSKY_DEBUG_SHA}" || return 1
     pinned_checkout recomp-ui "${RECOMP_UI_SHA}" || return 1
-    submodules="$(git -C "${TP_DIR}/ndsrecomp" submodule status --recursive -- third_party/freebios)" || return 1
+    submodules="$(git -C "${TP_DIR}/ndsrecomp" submodule status --recursive -- \
+        third_party/freebios \
+        external/recomp-audio-core \
+        external/recomp-persistence-core \
+        external/recomp-input-core \
+        external/recomp-diagnostics-core \
+        external/recomp-mod-core)" || return 1
     if [[ "${submodules}" =~ (^|$'\n')[-+U] ]]; then
         return 1
     fi

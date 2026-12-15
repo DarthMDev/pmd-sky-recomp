@@ -58,7 +58,7 @@ index 61fea8f..6b34b64 100644
                          camera_interpolator.Reset();
                      }
 @@ -5318,6 +5328,8 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
-                 set_render_logical_size(presentation.renderers[0], layout_w, kScreenHeight * 2);
+                 set_render_logical_size(presentation.renderers[0], layout_w, presentation.pip ? kScreenHeight : kScreenHeight * 2);
              }
          }
 +        if (entity_raster.Enabled())
