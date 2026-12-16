@@ -32,7 +32,7 @@ CONFIG_DIR = REPO_ROOT / "config"
 DIST_DIR = BUILD_DIR / "dist"
 LAUNCHER_CSPROJ = REPO_ROOT / "src" / "SkyRecompiled.Launcher" / "SkyRecompiled.Launcher.csproj"
 
-VERSION = "0.3.0-alpha"
+VERSION = "0.3.1-alpha"
 
 WINDOWS_BAT = """@echo off
 setlocal

@@ -12,7 +12,7 @@ sealed class Program
     {
         if (args.Contains("--version", StringComparer.OrdinalIgnoreCase))
         {
-            Console.WriteLine("SkyRecompiled Launcher 0.3.0-alpha");
+            Console.WriteLine("SkyRecompiled Launcher 0.3.1-alpha");
             return 0;
         }
 

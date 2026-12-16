@@ -1,31 +1,30 @@
 # SkyRecompiled
 
 [![Latest Release](https://img.shields.io/github/v/release/DarthMDev/pmd-sky-recomp?label=Latest%20Release&color=blue)](https://github.com/DarthMDev/pmd-sky-recomp/releases/latest)
-[![macOS Download](https://img.shields.io/badge/Download-macOS%20Apple%20Silicon-brightgreen?logo=apple)](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.0-alpha/SkyRecompiled-v0.3.0-alpha-macos-arm64.zip)
-[![Windows Download](https://img.shields.io/badge/Download-Windows%20x64%20-blue?logo=windows)](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.0-alpha/SkyRecompiled-v0.3.0-alpha-windows-x64.zip)
-[![Linux Download](https://img.shields.io/badge/Download-Linux%20x86__64%20-orange?logo=linux)](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.0-alpha/SkyRecompiled-v0.3.0-alpha-linux-x86_64.tar.gz)
+[![macOS Download](https://img.shields.io/badge/Download-macOS%20Apple%20Silicon-brightgreen?logo=apple)](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.1-alpha/SkyRecompiled-v0.3.1-alpha-macos-arm64.zip)
+[![Windows Download](https://img.shields.io/badge/Download-Windows%20x64%20-blue?logo=windows)](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.1-alpha/SkyRecompiled-v0.3.1-alpha-windows-x64.zip)
+[![Linux Download](https://img.shields.io/badge/Download-Linux%20x86__64%20-orange?logo=linux)](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.1-alpha/SkyRecompiled-v0.3.1-alpha-linux-x86_64.tar.gz)
 [![CI Status](https://img.shields.io/github/actions/workflow/status/DarthMDev/pmd-sky-recomp/ci.yml?branch=main&label=CI)](https://github.com/DarthMDev/pmd-sky-recomp/actions)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Discord](https://img.shields.io/badge/Discord-Join%20Community-5865F2?logo=discord&logoColor=white)](https://discord.gg/neWFpX9ps7)
 
 **SkyRecompiled** is a native ahead-of-time (AOT) static recompilation PC port of *Pokémon Mystery Dungeon: Explorers of Sky*, built on [`ndsrecomp`](https://github.com/RetroPortingToolKit/ndsrecomp) and [`pmdsky-debug`](https://github.com/UsernameFodder/pmdsky-debug).
 
-### Downloads (v0.3.0-alpha)
+### Downloads (v0.3.1-alpha)
 
 | Platform | Build Status | Package |
 | :--- | :--- | :--- |
-| **macOS Apple Silicon (`arm64`)** | Alpha | [SkyRecompiled-v0.3.0-alpha-macos-arm64.zip](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.0-alpha/SkyRecompiled-v0.3.0-alpha-macos-arm64.zip) |
-| **Windows (`x86_64`)** | Alpha | [SkyRecompiled-v0.3.0-alpha-windows-x64.zip](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.0-alpha/SkyRecompiled-v0.3.0-alpha-windows-x64.zip) |
-| **Linux (`x86_64`)** | Alpha | [SkyRecompiled-v0.3.0-alpha-linux-x86_64.tar.gz](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.0-alpha/SkyRecompiled-v0.3.0-alpha-linux-x86_64.tar.gz) |
-| **iOS / iPadOS** | AltStore sideload | [SkyRecompiled-v0.3.0-alpha-ios.ipa](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.0-alpha/SkyRecompiled-v0.3.0-alpha-ios.ipa) |
+| **macOS Apple Silicon (`arm64`)** | Alpha | [SkyRecompiled-v0.3.1-alpha-macos-arm64.zip](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.1-alpha/SkyRecompiled-v0.3.1-alpha-macos-arm64.zip) |
+| **Windows (`x86_64`)** | Alpha | [SkyRecompiled-v0.3.1-alpha-windows-x64.zip](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.1-alpha/SkyRecompiled-v0.3.1-alpha-windows-x64.zip) |
+| **Linux (`x86_64`)** | Alpha | [SkyRecompiled-v0.3.1-alpha-linux-x86_64.tar.gz](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.1-alpha/SkyRecompiled-v0.3.1-alpha-linux-x86_64.tar.gz) |
+| **iOS / iPadOS** | AltStore sideload | [SkyRecompiled-v0.3.1-alpha-ios.ipa](https://github.com/DarthMDev/pmd-sky-recomp/releases/download/v0.3.1-alpha/SkyRecompiled-v0.3.1-alpha-ios.ipa) |
 
-### What's new in v0.3.0-alpha
+### What's new in v0.3.1-alpha
 
-- **Online Friend Rescue Board (in-game):** Faint in a dungeon? Post a rescue request online right from the in-game settings menu—just like *Rescue Team DX*. Other players can browse requests, claim one, and send back a rescue code, while classic passwords continue to work offline anytime.
-- **New Desktop Launcher:** A dedicated launcher on Mac, Windows, and Linux makes it easier to choose your game file, adjust settings, manage mods, and keep your saves organized.
-- **Smoother Motion (120Hz+):** Cameras and characters now move smoothly between frames in both dungeons and town/story scenes on high-refresh-rate screens.
-- **Better Widescreen & Upgraded Visuals:** Improved 21:9 ultrawide dungeon views with fewer edge glitches, better widescreen support for zoomed/rotated artwork scenes, and upgraded Mac shaders for sharper pixel art, optional retro screen effects, and nicer weather lighting.
-- **Easy Mod Support:** Drop supported asset mods (music, sprites, portraits, or text) into your mods folder and turn them on without rebuilding the game. Larger ROM hacks that change game code can also be prepared separately so your regular saves stay safe.
+- **Updated DS engine (`ndsrecomp`):** Brings in a month of upstream stability, audio, and 3D depth/blending fixes, plus more reliable save states.
+- **Boot screen fix:** Fixed vertical blue bars that could appear on the bottom screen during the boot/ESRB screen in widescreen.
+- **Better pacing & faster prep:** Improved audio pacing and faster ROM/mod preparation when building custom profiles.
+- **Includes everything from v0.3.0-alpha:** In-game Online Friend Rescue Board, Desktop Launcher, 120Hz+ motion interpolation, Mac Metal shaders, and drag-and-drop asset mods.
 
 > **Clean-Room & Legal Notice:** This repository contains **zero** copyrighted Nintendo DS ROMs, extracted assets, BIOS/firmware dumps, or ROM-derived C code. Players must supply their own legally dumped *Pokémon Mystery Dungeon: Explorers of Sky* `.nds` cartridge image. No Nintendo DS BIOS or firmware files are required (`FreeBIOS` + synthesized NVRAM direct boot).
 
@@ -116,7 +115,7 @@ After the build succeeds, `& .\build\runner\nds_runner.exe --help` checks that t
 
 ## iPhone and iPad
 
-Download the pre-built `SkyRecompiled-v0.3.0-alpha-ios.ipa` from the [v0.3.0-alpha GitHub Release](https://github.com/DarthMDev/pmd-sky-recomp/releases/tag/v0.3.0-alpha), or build from source on a Mac with Xcode, CMake, Ninja, and Python 3:
+Download the pre-built `SkyRecompiled-v0.3.1-alpha-ios.ipa` from the [v0.3.1-alpha GitHub Release](https://github.com/DarthMDev/pmd-sky-recomp/releases/tag/v0.3.1-alpha), or build from source on a Mac with Xcode, CMake, Ninja, and Python 3:
 
 ```bash
 python3 scripts/build_ios.py
