@@ -1,7 +1,8 @@
 diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
+index 39c2b6b..61fea8f 100644
 --- a/runner/src/frontend.cpp
 +++ b/runner/src/frontend.cpp
-@@ -3189,7 +3189,11 @@
+@@ -3449,7 +3449,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
      };
      uint64_t shown_frames = 0;
      uint64_t synthetic_presents = 0;
@@ -13,7 +14,7 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
      std::vector<uint32_t> present_overlay_surface;
      uint64_t fps_frames = 0;
      uint64_t fps_synthetic_start = 0;
-@@ -3389,6 +3393,12 @@
+@@ -3646,6 +3650,12 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
          if (pmd_sky_rom) bus_get_region("mainram", &mainram);
          return skyrecomp::GuestMemoryView(mainram.ptr, mainram.len);
      };
@@ -26,7 +27,7 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
      auto set_sky_culling_width = [&](uint16_t width) {
          if (pmd_sky_rom)
              camera_hook.UpdateDungeonSpriteCulling(sky_memory(), width, bus_write_u32_slow);
-@@ -3431,6 +3441,8 @@
+@@ -3776,6 +3786,8 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
              audio_start_threshold = kAudioQueueFrames;
              audio_pace_floor = kAudioQueueFrames;
              audio_presentation_epoch = current_audio_epoch;
@@ -35,16 +36,16 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
          }
          if (selftest_menu) {
              const NdsEventCounts& counts = nds_event_counts();
-@@ -3757,6 +3769,7 @@
-                                 "apply_failed");
-                         }
+@@ -4093,6 +4105,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+                         state_command.action ==
+                             NdsSavestateSlotAction::Load) {
                          blend_cache.valid = false;
 +                        camera_interpolator.Reset();
                          // A load re-primes the machine, so it also opens a new
                          // digest epoch: it is the only alignment point two
                          // independently launched processes share, since
-@@ -4512,6 +4525,17 @@
-         if (!running) break;
+@@ -4876,6 +4889,17 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+ #endif
          set_sky_culling_width(nds_gpu3d_output_width());
          const auto background_before_frame = ground_background();
 +        const bool dungeon_camera_enabled = pmd_sky_rom && !cpu_handoff &&
@@ -61,16 +62,16 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
          const uint64_t phase0 = SDL_GetPerformanceCounter();
          uint64_t latency_cycles_emu = latency_trace ? nds_frontend_latency::cycles() : 0;
          uint64_t worker_emu_begin=phase0, worker_emu_end=phase0;
-@@ -4652,6 +4676,8 @@
+@@ -5018,6 +5042,8 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
          bool direct_present=false;
          int sky_game_screen = 0;
          bool sky_dungeon = false;
 +        uint64_t current_dungeon_identity = 0;
 +        skyrecomp::camera::DungeonCameraPosition raster_camera{};
  #if defined(NDS_HAVE_COMPUTE_RENDERER)
-         if (cpu_handoff) {
-             native_top=presented->native_top.data();
-@@ -4672,7 +4698,21 @@
+         const auto* survivor_frame=cpu_handoff?presented->gl.survivors:
+             nds_survivor_host_enabled()?nds_gpu2d_survivor_current():nullptr;
+@@ -5055,7 +5081,21 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
              if (pmd_sky_rom) {
                  sky_game_screen = (nds_powercontrol9() & 0x8000u) ? 0 : 1;
                  const auto mem = sky_memory();
@@ -93,7 +94,7 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
                  const int width = nds_gpu3d_output_width();
                  if (width > 256) {
                      using skyrecomp::camera::GroundBackground;
-@@ -4729,6 +4769,7 @@
+@@ -5112,6 +5152,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
          const bool game_on_bottom = sky_dungeon && sky_game_screen == 1;
          const int game_screen = game_on_bottom ? 1 : 0;
          skyrecomp::shaders::GuestWeatherState metal_weather{};
@@ -101,7 +102,7 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
          const int game_width = game_on_bottom ? bottom_width : top_width;
          const uint32_t*& game_pixels = game_on_bottom ? bottom_pixels : top_pixels;
          if ((single_screen_frame || weather_bloom_frame || fps_meter_frame) &&
-@@ -4757,6 +4798,7 @@
+@@ -5140,6 +5181,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                          present_overlay_surface.assign(game_pixels, game_pixels + count);
                          weather_pipeline.ApplyPostProcessArgb8888(
                              present_overlay_surface, game_width, kScreenHeight, weather);
@@ -109,8 +110,8 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
                          surface_changed = true;
                      }
                  }
-@@ -4893,49 +4935,81 @@
-                 set_render_logical_size(presentation.renderers[0], layout_w, kScreenHeight * 2);
+@@ -5276,49 +5318,81 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+                 set_render_logical_size(presentation.renderers[0], layout_w, presentation.pip ? kScreenHeight : kScreenHeight * 2);
              }
          }
 -        // At most ONE synthetic frame, presented ahead of the real one, so
@@ -150,19 +151,6 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
 -                compute_failed = true;
 -                running = false;
 -                break;
--            }
--            phase_upload_ticks += synthetic_ticks.upload;
--            phase_draw_ticks += synthetic_ticks.draw;
--            phase_swap_ticks += synthetic_ticks.swap;
--            // phase_present_ticks is measured from phase1, which already
--            // encloses this block; only the sub-counters need folding in.
--            ++synthetic_presents;
--            // Events are still consumed at exactly one point, the top of the
--            // loop, so input keeps its DS-frame sampling cadence. Pumping
--            // here only keeps the OS message queue from backing up across the
--            // extra present.
--            SDL_PumpEvents();
--        }
 +            const uint32_t* midpoint[]{top_pixels, bottom_pixels};
 +            const uint32_t* camera_pixels = nullptr;
 +            bool camera_cut = false;
@@ -222,14 +210,25 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
 +                if (camera_pixels) ++dungeon_camera_presents;
 +                // Pump the OS queue here. The next loop still owns input sampling.
 +                SDL_PumpEvents();
-+            }
-+        }
+             }
+-            phase_upload_ticks += synthetic_ticks.upload;
+-            phase_draw_ticks += synthetic_ticks.draw;
+-            phase_swap_ticks += synthetic_ticks.swap;
+-            // phase_present_ticks is measured from phase1, which already
+-            // encloses this block; only the sub-counters need folding in.
+-            ++synthetic_presents;
+-            // Events are still consumed at exactly one point, the top of the
+-            // loop, so input keeps its DS-frame sampling cadence. Pumping
+-            // here only keeps the OS message queue from backing up across the
+-            // extra present.
+-            SDL_PumpEvents();
+         }
 +        previous_game_screen = sky_game_screen;
 +        previous_dungeon_identity = current_dungeon_identity;
          const PresentationTicks presentation_ticks = present_screens(
              presentation, top_pixels, top_width,
              bottom_pixels, bottom_width,
-@@ -5263,6 +5337,7 @@
+@@ -5588,6 +5662,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
      close_audio(audio);
      nds_frontend_latency::finish();
      nds_gpu2d_set_wide_affine(false);
@@ -237,7 +236,7 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
  #if defined(NDS_HAVE_COMPUTE_RENDERER)
      set_sky_culling_width(256);
      nds_gpu2d_set_direct_present(false);
-@@ -5318,12 +5393,13 @@
+@@ -5643,12 +5718,13 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
              phase_swap_ticks * tick_seconds);
          std::fprintf(stderr,
              "[sdl] frame interpolation: mode=%s active=%u refresh=%dHz "
@@ -254,9 +253,10 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
      }
      const bool audio_failed = audio_queue_error ||
 diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
+index 9f44231..158008d 100644
 --- a/runner/src/gpu2d.cpp
 +++ b/runner/src/gpu2d.cpp
-@@ -144,6 +144,22 @@
+@@ -149,6 +149,22 @@ std::array<AdaptiveFrame, 2> g_wide_3d_frame{};
  std::array<AdaptiveFrame, 2> g_wide_3d_attr_frame{};
  std::array<uint16_t, 2> g_wide_3d_width{};
  std::array<std::array<uint16_t, 192>, 2> g_wide_3d_line_width{};
@@ -279,7 +279,7 @@ diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
  bool g_adaptive_skybox_fill = false;
  bool g_adaptive_center_native = false;
  uint32_t g_adaptive_center_max_polygons = 0;
-@@ -409,7 +425,10 @@
+@@ -441,7 +457,10 @@ struct TextLine {
      uint32_t map_base = 0;
      uint32_t width_extra = 0;
      uint32_t cached_map_addr = UINT32_MAX;
@@ -290,7 +290,7 @@ diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
  };
  
  TextLine prepare_text_line(const Unit& u, int engine, int bg, int y,
-@@ -451,8 +470,13 @@
+@@ -483,8 +502,13 @@ Pixel text_pixel(TextLine& line, int x, const uint16_t* dungeon_tiles = nullptr)
          if (cnt & 0x4000u) map_addr += (line.sy & 0x100u) << 3;
      } else map_addr += (line.sy & 0xF8u) << 3;
      map_addr += ((sx & 0xF8u) >> 2) + ((sx & line.width_extra) << 3);
@@ -305,7 +305,7 @@ diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
          line.cached_tile = dungeon_tiles
              ? dungeon_tiles[(line.sy >> 3u) * 64u + (sx >> 3u)]
              : static_cast<uint16_t>(bg_view16(*line.vram, line.engine, map_addr));
-@@ -463,17 +487,22 @@
+@@ -495,17 +519,22 @@ Pixel text_pixel(TextLine& line, int x, const uint16_t* dungeon_tiles = nullptr)
      if (tile & 0x0800u) ty = 7u-ty;
      uint8_t index;
      uint16_t color;
@@ -332,7 +332,7 @@ diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
          index = (tx&1u) ? packed>>4 : packed&0xFu;
          if (!index) return {};
          color = view16(line.palette,(((tile>>12)&0xFu)<<5)+(index<<1));
-@@ -1809,6 +1838,45 @@
+@@ -2054,6 +2083,45 @@ void latch_line(int y, LineJob& job) {
      // scanline-semaphore tokens, so no other thread may call it.
      const bool engine_a_renders =
          job.engine_active[0] && !line_forceblank(job, 0);
@@ -375,10 +375,10 @@ diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
 +            raster.unit.bgx[3] == u.bgx[3] && raster.unit.bgy[3] == u.bgy[3])
 +            ++raster.lines;
 +    }
-     if (engine_a_renders &&
+     if (!job.survivors && engine_a_renders &&
          line_general_path(job.unit[0], 0, job.bg0_3d, job.cap)) {
          const bool capture_uses_3d = job.cap &&
-@@ -1821,6 +1889,12 @@
+@@ -2072,6 +2140,12 @@ void latch_line(int y, LineJob& job) {
              job.line3d = job.line3d_storage.data();
          }
          if (job.bg0_3d) {
@@ -391,8 +391,8 @@ diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
              const uint16_t wide_width = nds_gpu3d_output_width();
              if (wide_width > 256u &&
                  wide_width <= static_cast<uint16_t>(kMaxAdaptiveWidth)) {
-@@ -2230,6 +2304,8 @@
-     drain_pool(NDS_GPU2D_FENCE_FRAME);
+@@ -2518,6 +2592,8 @@ void nds_gpu2d_reset(){
+ #endif
      g_unit={};
      g_front = 0;
 +    g_dungeon_raster = {};
@@ -400,7 +400,7 @@ diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
      g_direct_frame_active = false;
      g_direct_present_frame_active = false;
      g_frame_capture_active = false;
-@@ -2394,6 +2470,8 @@
+@@ -2738,6 +2814,8 @@ bool gpu2d_savestate_import(const NdsGpu2dSaveState& in,
          }
      }
      g_front = in.front;
@@ -409,7 +409,7 @@ diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
      g_frame_capture_active = in.frame_capture_active != 0u;
      g_present_capture_active = in.present_capture_active != 0u;
  
-@@ -2565,6 +2643,8 @@
+@@ -2909,6 +2987,8 @@ void nds_gpu2d_finish_frame(){
      g_front ^= 1;
      g_wide_affine_lines[g_front ^ 1] = {};
      g_wide_3d_line_width[g_front ^ 1].fill(0);
@@ -417,8 +417,8 @@ diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
 +    g_dungeon_weather_lines[g_front ^ 1].fill(false);
  }
  void nds_gpu2d_vblank(){
-     drain_pool(NDS_GPU2D_FENCE_FRAME);
-@@ -3066,11 +3146,13 @@
+     const unsigned back=g_front^1;
+@@ -3459,11 +3539,13 @@ void composite_adaptive_frame(const AdaptiveCtx& ctx) {
  }  // namespace
  
  
@@ -437,7 +437,7 @@ diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
  };
  
  // Sky dungeons draw their maps with text backgrounds. BG0 can also carry
-@@ -3090,15 +3172,15 @@
+@@ -3483,15 +3565,15 @@ bool wide_2d_scene_supported(const Unit& u, bool bg0_3d) {
      return true;
  }
  
@@ -456,7 +456,7 @@ diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
          logged_wide_2d = true;
          std::fprintf(stderr,
                       "[gpu2d] wide text-BG compositor active at %dpx\n",
-@@ -3116,37 +3198,55 @@
+@@ -3509,46 +3591,65 @@ void composite_2d_wide_frame(const Unit& u, const uint8_t* palette,
          if (!(active_mask & (1u << bg))) continue;
          // Dungeon BG3 scrolls with the camera. The other text layers
          // carry native viewport overlays such as the tile grid.
@@ -506,7 +506,7 @@ diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
                  line_out.color[x] = p.valid
                      ? static_cast<uint16_t>(p.color | 0x8000u) : 0u;
              }
-+        }
+         }
 +        TextLine terrain{}, shifted{}, next_row{};
 +        if (camera) {
 +            terrain = prepare_text_line(u, 0, 3, y, palette, &camera->terrain);
@@ -514,10 +514,10 @@ diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
 +            if (camera->half_y)
 +                next_row = prepare_text_line(u, 0, 3, y + camera->dy + 1, palette, &camera->terrain);
 +            terrain.snapshot_only = shifted.snapshot_only = next_row.snapshot_only = true;
-         }
++        }
          uint32_t* dst = out.data() + static_cast<size_t>(y) * output_width;
          auto ahead = [](const Pixel& a, const Pixel& b) {
-@@ -3154,8 +3254,9 @@
+             return a.priority < b.priority ||
                     (a.priority == b.priority && a.order < b.order);
          };
          for (int column = 0; column < pixel_count; ++column) {
@@ -528,7 +528,7 @@ diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
              const uint8_t window_x =
                  nds_gpu2d_adaptive_window_x(x, extra, hud_x);
              const uint8_t window_mask = nds_gpu2d_window_mask(
-@@ -3172,7 +3273,8 @@
+@@ -3565,7 +3666,8 @@ void composite_2d_wide_frame(const Unit& u, const uint8_t* palette,
                  }
              };
              for (size_t i = 0; i < bg_count; ++i) {
@@ -538,7 +538,7 @@ diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
                  if (!(c & 0x8000u) ||
                      !(window_mask & bg_lines[i].target)) {
                      continue;
-@@ -3181,22 +3283,116 @@
+@@ -3574,22 +3676,116 @@ void composite_2d_wide_frame(const Unit& u, const uint8_t* palette,
                             bg_lines[i].target, 0, bg_lines[i].prio,
                             bg_lines[i].order, true});
              }
@@ -559,8 +559,6 @@ diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
 -            else if (mbmode == 2u)
 -                color = darken(color, mb, 15u);
 -            dst[x] = to_rgb32(color);
--        }
--    }
 +            const auto finish = [&](Pixel front, Pixel second) {
 +                uint32_t color = compose(u, front, second, (window_mask & 0x20u) != 0u);
 +                if (mbmode == 1u) color = brighten(color, mb, 0u);
@@ -604,8 +602,8 @@ diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
 +            dst[x] = to_rgb32(camera->half_y ? blend(upper, sample_row(next_row, sy + 1), 8, 8) : upper);
 +            if (terrain.missing_snapshot || shifted.missing_snapshot || next_row.missing_snapshot)
 +                return false;
-+        }
-+    }
+         }
+     }
 +    return true;
 +}
 +
@@ -666,7 +664,7 @@ diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
  }
  
  const uint32_t* nds_gpu2d_adaptive_framebuffer(int screen, uint16_t* width,
-@@ -3299,10 +3495,7 @@
+@@ -3696,10 +3892,7 @@ const uint32_t* nds_gpu2d_adaptive_framebuffer(int screen, uint16_t* width,
      const bool dungeon = scene == NdsGpu2dScene::Dungeon;
      const uint16_t* dungeon_tiles = nullptr;
      if (dungeon) {
@@ -679,9 +677,10 @@ diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
          }
          dungeon_tiles = dungeon_map->entries;
 diff --git a/runner/src/gpu2d.h b/runner/src/gpu2d.h
+index f088f34..0064343 100644
 --- a/runner/src/gpu2d.h
 +++ b/runner/src/gpu2d.h
-@@ -83,6 +83,15 @@
+@@ -105,6 +105,15 @@ struct NdsGpu2dDungeonMap {
      int scroll_x;
      int scroll_y;
  };
@@ -698,9 +697,10 @@ diff --git a/runner/src/gpu2d.h b/runner/src/gpu2d.h
  // active for this physical LCD.
  const uint32_t* nds_gpu2d_adaptive_framebuffer(int screen, uint16_t* width,
 diff --git a/runner/src/vram.cpp b/runner/src/vram.cpp
+index 876687b..350e004 100644
 --- a/runner/src/vram.cpp
 +++ b/runner/src/vram.cpp
-@@ -97,6 +97,7 @@
+@@ -101,6 +101,7 @@ void bank_write(unsigned bank, uint32_t addr, uint32_t value, uint32_t width) {
      if (bank >= 9) return;
      const uint32_t off = addr & (kBankSize[bank] - 1u);
      const uint32_t physical = kBankOffset[bank] + off;
@@ -708,7 +708,7 @@ diff --git a/runner/src/vram.cpp b/runner/src/vram.cpp
      store(&g_vram[physical], value, width);
      const uint32_t end = std::min<uint32_t>(kTotalVram, physical + width);
      std::fill(g_vram_written.begin() + physical,
-@@ -394,6 +395,7 @@
+@@ -398,6 +399,7 @@ void nds_vram_map(unsigned bank, uint8_t value) {
      if (next == g_cnt[bank]) return;
      // A remap rebuilds the flattened renderer views a worker dereferences.
      nds_gpu2d_memory_fence(NDS_GPU2D_FENCE_VRAMCNT);
@@ -717,9 +717,10 @@ diff --git a/runner/src/vram.cpp b/runner/src/vram.cpp
      g_cnt[bank] = next;
      apply_map(bank, next, true);
 diff --git a/runner/tests/gpu2d_window_test.cpp b/runner/tests/gpu2d_window_test.cpp
+index 18104d8..43b756c 100644
 --- a/runner/tests/gpu2d_window_test.cpp
 +++ b/runner/tests/gpu2d_window_test.cpp
-@@ -788,6 +788,101 @@
+@@ -1056,6 +1056,101 @@ bool test_bottom_dungeon_margins() {
             width_change_safe && display_off_centered;
  }
  
@@ -734,7 +735,7 @@ diff --git a/runner/tests/gpu2d_window_test.cpp b/runner/tests/gpu2d_window_test
 +    for (uint16_t width : {256, 448}) {
 +        nds_gpu2d_reset();
 +        reset_obj_fixture(obj_vram);
-+        g_powercontrol = 0x0002u;
++        g_test_powercontrol = 0x0002u;
 +        g_3d_output_width = static_cast<uint16_t>(width);
 +        g_3d_line.fill(0u);
 +        g_3d_line[20] = blue | (31u << 24);
@@ -814,18 +815,18 @@ diff --git a/runner/tests/gpu2d_window_test.cpp b/runner/tests/gpu2d_window_test
 +            bg_vram[96] = 0x33u;
 +        }
 +    }
-+    g_powercontrol = 0x8002u;
++    g_test_powercontrol = 0x8002u;
 +    return true;
 +}
 +
  bool test_adaptive_window_x() {
      // HUD-sourced columns keep their native coordinate; margins clamp to the
      // nearest native edge column instead of wrapping through uint8_t.
-@@ -1130,6 +1225,7 @@
-     if (!test_adaptive_affine_bitmap(true, false)) return 20;
-     if (!test_adaptive_affine_tiles()) return 21;
-     if (!test_bottom_dungeon_margins()) return 22;
-+    if (!test_dungeon_camera_midpoint()) return 23;
+@@ -1603,6 +1698,7 @@ int main() {
+     if (!test_adaptive_affine_bitmap(true, false)) return 28;
+     if (!test_adaptive_affine_tiles()) return 29;
+     if (!test_bottom_dungeon_margins()) return 30;
++    if (!test_dungeon_camera_midpoint()) return 31;
      nds_gpu2d_set_wide_affine(false);
      return 0;
  }

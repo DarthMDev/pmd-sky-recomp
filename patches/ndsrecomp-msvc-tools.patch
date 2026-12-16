@@ -1,5 +1,5 @@
 diff --git a/tools/compile_live_shards.py b/tools/compile_live_shards.py
-index 7d87974..ca05396 100644
+index 5cb50e2..dfee7a5 100644
 --- a/tools/compile_live_shards.py
 +++ b/tools/compile_live_shards.py
 @@ -683,6 +683,14 @@ def compiler_identity(args: argparse.Namespace) -> dict:

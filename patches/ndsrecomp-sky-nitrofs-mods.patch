@@ -1,8 +1,8 @@
 diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
-index a636a45..835e2eb 100644
+index 54bb14a..2517e4d 100644
 --- a/runner/src/frontend.cpp
 +++ b/runner/src/frontend.cpp
-@@ -2416,8 +2416,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -2642,8 +2642,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
      // Title-owned adaptive widescreen is enabled only for the two verified
      // PMD Sky revisions. Config-level `adaptive_capability` would require a
      // single exact game.sha1, which would reject the other region.
@@ -16,7 +16,7 @@ index a636a45..835e2eb 100644
      const bool pmd_sky_rom =
          rom_sha1 == "5fa96ca8d8dd6405d6cd2bad73ed68bc73a9d152" ||
          rom_sha1 == "c838a5adf1ed32d2da8454976e5b1a1aa189c139";
-@@ -2876,8 +2879,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -3136,8 +3139,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
          apply_single_screen_presentation(presentation, true);
      }
      skyrecomp::pmdsky::Region hud_region = skyrecomp::pmdsky::Region::NA;
@@ -31,10 +31,10 @@ index a636a45..835e2eb 100644
          hud_region = skyrecomp::pmdsky::Region::EU;
      }
 diff --git a/runner/src/frontend.h b/runner/src/frontend.h
-index e374915..effaab0 100644
+index 6459baf..c3fdcbe 100644
 --- a/runner/src/frontend.h
 +++ b/runner/src/frontend.h
-@@ -320,6 +320,7 @@ struct NdsFrontendOptions {
+@@ -332,6 +332,7 @@ struct NdsFrontendOptions {
      std::string savestate_directory;
      std::string savestate_build_id;
      std::string savestate_rom_sha1;
@@ -43,18 +43,18 @@ index e374915..effaab0 100644
      // the existing key/value file when the launcher passes this path.
      std::string runtime_settings_path;
 diff --git a/runner/src/main.cpp b/runner/src/main.cpp
-index 1660d12..ba8c658 100644
+index baba2c9..ec6db7a 100644
 --- a/runner/src/main.cpp
 +++ b/runner/src/main.cpp
-@@ -65,6 +65,7 @@
- #include "execution_model.h"
+@@ -78,6 +78,7 @@
+ #include "mod_runtime.h"
  #include "coverage_manifest.h"
  #include "title_patches.h"
 +#include "nitrofs/nitrofs_mod_loader.hpp"
  #if defined(NDS_HAVE_COMPUTE_RENDERER)
  #include "melonds_compute/ComputeHost.h"
- #endif
-@@ -443,6 +444,8 @@ int main(int argc, char** argv) {
+ #include "melonds_compute/CpuSurvivorHost.h"
+@@ -488,6 +489,8 @@ int main(int argc, char** argv) {
      std::string cli_diagnostics_dir;
      std::string cli_diagnostics_interval_ms;
      std::string cli_runtime_settings_path;
@@ -63,7 +63,7 @@ index 1660d12..ba8c658 100644
      // beads-yjp.28: where the Tier-3 coverage manifest lands. Empty means
      // "derive it" (next to the save, else next to the ROM). Written on every
      // exit path, with no flag required, so a player's ordinary session yields
-@@ -529,6 +532,18 @@ int main(int argc, char** argv) {
+@@ -602,6 +605,18 @@ int main(int argc, char** argv) {
              cli_diagnostics_interval_ms = argv[++i];
          } else if (a == "--runtime-settings-path" && i + 1 < argc) {
              cli_runtime_settings_path = argv[++i];
@@ -82,15 +82,15 @@ index 1660d12..ba8c658 100644
          } else if (a == "--coverage-manifest" && i + 1 < argc) {
              cli_coverage_manifest = argv[++i];
          } else if (a == "--no-coverage-manifest") {
-@@ -712,6 +727,7 @@ int main(int argc, char** argv) {
-                 "[--diagnostics on|off] [--diagnostics-dir dir] "
-                 "[--diagnostics-interval-ms ms] "
+@@ -796,6 +811,7 @@ int main(int argc, char** argv) {
+                 "--capture-from N --capture-to N --capture-every K --capture-wav FILE "
+                 "--input-script FILE --exit-at-frame N] (headless capture, implies --interactive) "
                  "[--runtime-settings-path FILE] "
 +                "[--mods-manifest FILE|--mods-dir DIR] "
                  "[--coverage-manifest out.json|--no-coverage-manifest] "
                  "[--firmware-path firmware.bin] "
-                 "[--firmware-state-path mutable-firmware.bin] "
-@@ -791,6 +807,11 @@ int main(int argc, char** argv) {
+                 "[--bios7-path biosnds7.rom] [--bios9-path biosnds9.rom] "
+@@ -885,6 +901,11 @@ int main(int argc, char** argv) {
                       "--save-path and --no-save cannot be used together\n");
          return 2;
      }
@@ -102,7 +102,7 @@ index 1660d12..ba8c658 100644
  
      if (config_explicit || std::filesystem::exists(config_path)) {
          std::string config_error;
-@@ -1779,6 +1800,54 @@ int main(int argc, char** argv) {
+@@ -1869,8 +1890,56 @@ int main(int argc, char** argv) {
              return 1;
          }
      }
@@ -155,18 +155,24 @@ index 1660d12..ba8c658 100644
 +    }
 +    frontend_options.title_rom_sha1 = rom_sha1;
      std::string execution_error;
-     if (!nds_execution_model_select(cli_execution_model, rom_sha1, execution_error)) {
-         std::fprintf(stderr, "refusing to start: %s\n", execution_error.c_str());
-@@ -1803,7 +1872,7 @@ int main(int argc, char** argv) {
+-    if(!rom.empty() || !firmware_original.empty()) {
++    if (cli_mods_manifest.empty() && cli_mods_dir.empty() && (!rom.empty() || !firmware_original.empty())) {
+         const auto catalog=cli_runtime_settings_path.empty()
+             ? std::filesystem::path("mods")
+             : std::filesystem::path(cli_runtime_settings_path).parent_path()/"mods";
+@@ -1948,9 +2017,9 @@ int main(int argc, char** argv) {
              : std::filesystem::path(rom_path).filename().string();
      nds_diagnostics_set_identity(rom_sha1.c_str(), rom_name.c_str(),
                                   execution_build_id.c_str());
 -    debug_set_savestate_identity(execution_build_id, rom_sha1);
 +    debug_set_savestate_identity(execution_build_id, savestate_rom_sha1);
+     frontend_options.savestate_build_id = execution_build_id;
+-    frontend_options.savestate_rom_sha1 = rom_sha1;
++    frontend_options.savestate_rom_sha1 = savestate_rom_sha1;
      nds_arm9_native_prepare_initialize(rom_sha1);
  #if defined(NDS_MPH_SUBMIT_HLE)
      if (mph_submit::initialize(rom_sha1.c_str()))
-@@ -1823,9 +1892,9 @@ int main(int argc, char** argv) {
+@@ -1970,9 +2039,9 @@ int main(int argc, char** argv) {
  #endif
      }
  #endif
@@ -178,12 +184,12 @@ index 1660d12..ba8c658 100644
          // Measurement escape hatch: savestate identity is build-exact
          // (savestate.cpp load refuses any other build id), which is right for
          // players but makes a cross-build A/B on a pinned state impossible --
-@@ -1841,7 +1910,7 @@ int main(int argc, char** argv) {
+@@ -1988,7 +2057,7 @@ int main(int argc, char** argv) {
              (savestate_id_override && savestate_id_override[0])
                  ? std::string(savestate_id_override) + "-" + nds_execution_model_identity()
                  : execution_build_id;
 -        frontend_options.savestate_rom_sha1 = rom_sha1;
 +        frontend_options.savestate_rom_sha1 = savestate_rom_sha1;
      }
-     nds_diagnostics_set_versions(NDS_FRAMEWORK_VERSION, NDS_GAME_VERSION);
-     std::string rom_game_code;
+     if (!nds_pip_swap_allowed(frontend_options) &&
+         frontend_options.pip_main_screen != NdsPipMainScreen::Top) {

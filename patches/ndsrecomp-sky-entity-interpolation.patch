@@ -1,8 +1,8 @@
 diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
-index bdca21d..848cc2f 100644
+index 61fea8f..6b34b64 100644
 --- a/runner/src/frontend.cpp
 +++ b/runner/src/frontend.cpp
-@@ -217,6 +217,7 @@ void observe_top_black_bands(const uint32_t* pixels, uint64_t frame,
+@@ -228,6 +228,7 @@ void observe_top_black_bands(const uint32_t* pixels, uint64_t frame,
  
  #include "ui/guest_ui_state.hpp"
  #include "ui/settings_overlay.hpp"
@@ -10,7 +10,7 @@ index bdca21d..848cc2f 100644
  #include "ui/remaster_hud.hpp"
  #if defined(SKY_HAVE_METAL_HD)
  #include "shaders/metal_hd_presenter.hpp"
-@@ -3190,6 +3191,8 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -3450,6 +3451,8 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
      uint64_t shown_frames = 0;
      uint64_t synthetic_presents = 0;
      uint64_t dungeon_camera_presents = 0;
@@ -19,7 +19,7 @@ index bdca21d..848cc2f 100644
      FrameBlendCache blend_cache{};
      skyrecomp::camera::SubpixelInterpolator camera_interpolator(hud_region);
      int previous_game_screen = -1;
-@@ -3442,6 +3445,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -3787,6 +3790,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
              audio_pace_floor = kAudioQueueFrames;
              audio_presentation_epoch = current_audio_epoch;
              camera_interpolator.Reset();
@@ -27,15 +27,15 @@ index bdca21d..848cc2f 100644
              blend_cache.valid = false;
          }
          if (selftest_menu) {
-@@ -3770,6 +3774,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
-                         }
+@@ -4106,6 +4110,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+                             NdsSavestateSlotAction::Load) {
                          blend_cache.valid = false;
                          camera_interpolator.Reset();
 +                        entity_raster = {};
                          // A load re-primes the machine, so it also opens a new
                          // digest epoch: it is the only alignment point two
                          // independently launched processes share, since
-@@ -4531,9 +4536,13 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -4895,9 +4900,13 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
          if (!dungeon_camera_enabled && camera_interpolator.CurrentTick().tick_index != 0)
              camera_interpolator.Reset();
          uint64_t dungeon_before_raster = 0;
@@ -49,7 +49,7 @@ index bdca21d..848cc2f 100644
          }
          nds_gpu2d_capture_dungeon_raster(dungeon_before_raster != 0);
          const uint64_t phase0 = SDL_GetPerformanceCounter();
-@@ -4709,6 +4718,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -5092,6 +5101,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                          nds_gpu2d_dungeon_scroll(sky_game_screen, scroll_x, scroll_y) &&
                          camera_hook.ResolveRasterCamera(mem, scroll_x, scroll_y, raster_camera)) {
                          camera_interpolator.CaptureLogicTick(mem, &raster_camera);
@@ -57,8 +57,8 @@ index bdca21d..848cc2f 100644
                      } else {
                          camera_interpolator.Reset();
                      }
-@@ -4935,6 +4945,8 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
-                 set_render_logical_size(presentation.renderers[0], layout_w, kScreenHeight * 2);
+@@ -5318,6 +5328,8 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+                 set_render_logical_size(presentation.renderers[0], layout_w, presentation.pip ? kScreenHeight : kScreenHeight * 2);
              }
          }
 +        if (entity_raster.Enabled())
@@ -66,7 +66,7 @@ index bdca21d..848cc2f 100644
          const bool dungeon_transition = dungeon_camera_enabled &&
              (dungeon_before_raster != current_dungeon_identity ||
               previous_dungeon_identity != current_dungeon_identity ||
-@@ -4950,23 +4962,29 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -5333,23 +5345,29 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
              const uint32_t* midpoint[]{top_pixels, bottom_pixels};
              const uint32_t* camera_pixels = nullptr;
              bool camera_cut = false;
@@ -100,7 +100,7 @@ index bdca21d..848cc2f 100644
                      }
                  }
              }
-@@ -5003,7 +5021,8 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -5386,7 +5404,8 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                  phase_draw_ticks += synthetic_ticks.draw;
                  phase_swap_ticks += synthetic_ticks.swap;
                  ++synthetic_presents;
@@ -110,7 +110,7 @@ index bdca21d..848cc2f 100644
                  // Pump the OS queue here. The next loop still owns input sampling.
                  SDL_PumpEvents();
              }
-@@ -5307,6 +5326,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -5630,6 +5649,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
          }
      }
  
@@ -118,7 +118,7 @@ index bdca21d..848cc2f 100644
      if (cpu_handoff) {
          cpu_handoff.reset(); // drain/pump before SDL/GL teardown or durable flush
          nds_hostprof_unregister_current_thread();
-@@ -5393,13 +5413,14 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -5718,13 +5738,14 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
              phase_swap_ticks * tick_seconds);
          std::fprintf(stderr,
              "[sdl] frame interpolation: mode=%s active=%u refresh=%dHz "
@@ -136,10 +136,11 @@ index bdca21d..848cc2f 100644
      }
      const bool audio_failed = audio_queue_error ||
 diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
-index 2f8fc5b..797b315 100644
+index 158008d..385baf2 100644
 --- a/runner/src/gpu2d.cpp
 +++ b/runner/src/gpu2d.cpp
-@@ -1,4 +1,7 @@
+@@ -1,5 +1,8 @@
+ #include "display_limits.h"
  #include "gpu2d.h"
 +#if __has_include("camera/dungeon_entities.hpp")
 +#include "camera/dungeon_entities.hpp"
@@ -147,7 +148,7 @@ index 2f8fc5b..797b315 100644
  #include "host_profile.h"
  #include "gpu2d_window.h"
  
-@@ -881,12 +884,15 @@ void put_obj(Pixel* line, int width, int x, const Pixel& p) {
+@@ -956,13 +959,16 @@ void put_obj(Pixel* line, int width, int x, const Pixel& p) {
      if (!line[x].valid || p.priority <= line[x].priority) line[x]=p;
  }
  
@@ -157,14 +158,15 @@ index 2f8fc5b..797b315 100644
                       int out_width,
                       const uint8_t* oam, const uint8_t* palette,
                       const NdsVramRendererView& vram,
-                      uint8_t* obj_window = nullptr, bool anchor_hud = true,
--                     bool wide_dungeon = false) {
-+                     bool wide_dungeon = false,
+                      uint8_t* obj_window = nullptr,
+                      int hud_anchor = -1, int hud_center_width = -1,
+-                     bool anchor_hud = true, bool wide_dungeon = false) {
++                     bool anchor_hud = true, bool wide_dungeon = false,
 +                     const ObjectOffsets* offsets = nullptr, int tap_x = 0, int tap_y = 0) {
+     const bool anchor=(hud_anchor<0?g_adaptive_hud_anchor:hud_anchor!=0) && anchor_hud;
+     const int center_width=hud_center_width<0?g_adaptive_hud_center_width:hud_center_width;
      std::fill_n(out, out_width, Pixel{});
-     if (obj_window) std::fill_n(obj_window, out_width, 0u);
-     if (!(u.dispcnt&0x1000u)) return;
-@@ -903,7 +909,8 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
+@@ -981,7 +987,8 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
              if (!affine && (a0&0x0200u)) continue;
              int bw=w,bh=h;
              if (affine && (a0&0x0200u)){bw*=2;bh*=2;}
@@ -174,7 +176,7 @@ index 2f8fc5b..797b315 100644
              int row=(line_y-sy)&0xFF;
              if (row>=bh) continue;
              int sx = a1 & 0x1FFu;
-@@ -911,6 +918,7 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
+@@ -989,6 +996,7 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
              // 448px. Their 9-bit coordinates are unique over that interval.
              const int x_wrap = wide_dungeon ? (256 + (kMaxAdaptiveWidth - 256) / 2) : 256;
              if (sx >= x_wrap) sx -= 512;
@@ -182,7 +184,16 @@ index 2f8fc5b..797b315 100644
              int output_sx = sx;
              if (out_width > 256) {
                  const int extra = (out_width - 256) / 2;
-@@ -1869,6 +1877,12 @@ void latch_line(int y, LineJob& job) {
+@@ -1270,7 +1278,7 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
+     const auto obj_start = profiling() ? std::chrono::steady_clock::now()
+                                        : std::chrono::steady_clock::time_point{};
+     render_obj_line(u, engine, y, obj.data(), width, oam, palette, vram,
+-                    obj_window.data(), false);
++                    obj_window.data(), -1, -1, false);
+     if (profiling()) {
+         sc.obj_ns += static_cast<uint64_t>(
+             std::chrono::duration_cast<std::chrono::nanoseconds>(
+@@ -2114,6 +2122,12 @@ void latch_line(int y, LineJob& job) {
                  copy_blocks(terrain.map_base, 0x1000u);
              }
          }
@@ -195,7 +206,7 @@ index 2f8fc5b..797b315 100644
          constexpr uint32_t terrain_control = 0x7F030887u;
          if (raster.unit.bgcnt[3] != u.bgcnt[3] ||
              ((raster.unit.dispcnt ^ u.dispcnt) & terrain_control))
-@@ -3153,6 +3167,7 @@ struct DungeonCameraSample {
+@@ -3546,6 +3560,7 @@ struct DungeonCameraSample {
      int dy;
      bool half_x;
      bool half_y;
@@ -203,7 +214,7 @@ index 2f8fc5b..797b315 100644
  };
  
  // Sky dungeons draw their maps with text backgrounds. BG0 can also carry
-@@ -3208,10 +3223,26 @@ bool composite_2d_wide_frame(const Unit& u, const uint8_t* palette,
+@@ -3601,10 +3616,26 @@ bool composite_2d_wide_frame(const Unit& u, const uint8_t* palette,
      std::array<Pixel, kMaxAdaptiveWidth> obj{};
      std::array<uint8_t, kMaxAdaptiveWidth> obj_window{};
      std::array<BgLine, 4> bg_lines{};
@@ -223,14 +234,14 @@ index 2f8fc5b..797b315 100644
 +            for (int ty = 0; ty < object_taps_y; ++ty) {
 +                for (int tx = 0; tx < object_taps_x; ++tx) {
 +                    render_obj_line(u, 0, y, moved_objects[ty * 2 + tx].data(),
-+                        output_width, oam, palette, vram, nullptr, false, true, offsets, tx, ty);
++                        output_width, oam, palette, vram, nullptr, -1, -1, false, true, offsets, tx, ty);
 +                }
 +            }
 +        }
          const uint32_t* line3d = nullptr;
          const uint32_t* native_weather = nullptr;
          // Only raster-time snapshots belong to the published native
-@@ -3290,18 +3321,29 @@ bool composite_2d_wide_frame(const Unit& u, const uint8_t* palette,
+@@ -3683,18 +3714,29 @@ bool composite_2d_wide_frame(const Unit& u, const uint8_t* palette,
                  if (alpha)
                      push(Pixel{c3 & 0x003F3F3Fu, 0x01u, 0, prio3d, 1, true, alpha});
              }
@@ -263,7 +274,7 @@ index 2f8fc5b..797b315 100644
                  Pixel front = top;
                  Pixel second = below;
                  if (window_mask & 0x08u) {
-@@ -3317,21 +3359,38 @@ bool composite_2d_wide_frame(const Unit& u, const uint8_t* palette,
+@@ -3710,21 +3752,38 @@ bool composite_2d_wide_frame(const Unit& u, const uint8_t* palette,
                          }
                      }
                  }
@@ -309,7 +320,7 @@ index 2f8fc5b..797b315 100644
              if (terrain.missing_snapshot || shifted.missing_snapshot || next_row.missing_snapshot)
                  return false;
          }
-@@ -3369,10 +3428,11 @@ bool nds_gpu2d_dungeon_scroll(int screen, uint16_t& x, uint16_t& y) {
+@@ -3762,10 +3821,11 @@ bool nds_gpu2d_dungeon_scroll(int screen, uint16_t& x, uint16_t& y) {
  }
  
  const uint32_t* nds_gpu2d_dungeon_camera_frame(int screen, uint16_t width,
@@ -323,7 +334,7 @@ index 2f8fc5b..797b315 100644
          dx_q8 % 128 || dy_q8 % 128 || std::abs(dx_q8) > 12 * 256 || std::abs(dy_q8) > 12 * 256)
          return nullptr;
      drain_pool(NDS_GPU2D_FENCE_PRESENT);
-@@ -3388,7 +3448,7 @@ const uint32_t* nds_gpu2d_dungeon_camera_frame(int screen, uint16_t width,
+@@ -3781,7 +3841,7 @@ const uint32_t* nds_gpu2d_dungeon_camera_frame(int screen, uint16_t width,
      if (!vram) return nullptr;
  
      const DungeonCameraSample camera{nds_gpu2d_framebuffer(screen), raster.terrain_view,
@@ -333,7 +344,7 @@ index 2f8fc5b..797b315 100644
      return composite_2d_wide_frame(u, raster.palette.data(), raster.oam.data(), *vram, width, (width - 256) / 2,
                                     midpoint, map.entries, bg0_3d, &camera)
 diff --git a/runner/src/gpu2d.h b/runner/src/gpu2d.h
-index 077862b..f61c1ff 100644
+index 0064343..071eed3 100644
 --- a/runner/src/gpu2d.h
 +++ b/runner/src/gpu2d.h
 @@ -1,6 +1,7 @@
@@ -342,9 +353,9 @@ index 077862b..f61c1ff 100644
  #include <atomic>
 +#include <array>
  #include <cstdint>
+ #include "gpu3d_survivors.h"
  
- // ---- Threaded scanline rendering -----------------------------------------
-@@ -91,7 +92,8 @@ bool nds_gpu2d_dungeon_scroll(int screen, uint16_t& x, uint16_t& y);
+@@ -113,7 +114,8 @@ bool nds_gpu2d_dungeon_scroll(int screen, uint16_t& x, uint16_t& y);
  // Host-only midpoint surface. The map must cover the shifted viewport taps.
  // A null result means the current frame could not be reproduced safely.
  const uint32_t* nds_gpu2d_dungeon_camera_frame(int screen, uint16_t width,
@@ -355,20 +366,20 @@ index 077862b..f61c1ff 100644
  // active for this physical LCD.
  const uint32_t* nds_gpu2d_adaptive_framebuffer(int screen, uint16_t* width,
 diff --git a/runner/src/runtime_arm.cpp b/runner/src/runtime_arm.cpp
-index 0238a6a..c3fb09d 100644
+index 875fd9c..cc05fdc 100644
 --- a/runner/src/runtime_arm.cpp
 +++ b/runner/src/runtime_arm.cpp
-@@ -8,6 +8,9 @@
- // always-on trace ring, the cooperative yield/halt, and lifecycle.
+@@ -9,6 +9,9 @@
  
  #include "runtime_arm.h"
+ #include "build_policy.h"
 +#if __has_include("camera/dungeon_entities.hpp")
 +#include "camera/dungeon_entities.hpp"
 +#endif
  #include "physical_write.h"
- #if defined(NDS_ARM9_DYNARMIC)
- #include "arm9_native.h"
-@@ -2148,7 +2151,7 @@ constexpr uint32_t kCRS = NDS_RUNTIME_CALL_STACK_CAPACITY;
+ #if defined(NDS_WHOLE_ASSETS)
+ #include "whole_asset_service.h"
+@@ -2174,7 +2177,7 @@ constexpr uint32_t kCRS = NDS_RUNTIME_CALL_STACK_CAPACITY;
  uint32_t g_crs[kCRS] = {};
  uint32_t g_crs_depth = 0;
  }  // namespace
@@ -377,7 +388,7 @@ index 0238a6a..c3fb09d 100644
      uint32_t pc = return_pc & ~1u;
      uint32_t key = pc | ((g_cpu.cpsr & CPSR_T_BIT) ? 1u : 0u);
      if (g_crs_depth >= kCRS) {
-@@ -2164,6 +2167,22 @@ extern "C" void runtime_call_push_return(uint32_t return_pc) {
+@@ -2190,6 +2193,22 @@ extern "C" void runtime_call_push_return(uint32_t return_pc) {
      g_crs[g_crs_depth++] = key;
      runtime_trace_event(RUNTIME_TRACE_CALL, pc, pc, g_crs_depth, 1u);
  }
@@ -400,7 +411,7 @@ index 0238a6a..c3fb09d 100644
  extern "C" int runtime_call_should_return(uint32_t target_pc) {
      uint32_t pc = target_pc & ~1u;
      uint32_t key = pc | ((g_cpu.cpsr & CPSR_T_BIT) ? 1u : 0u);
-@@ -2174,6 +2193,11 @@ extern "C" int runtime_call_should_return(uint32_t target_pc) {
+@@ -2200,6 +2219,11 @@ extern "C" int runtime_call_should_return(uint32_t target_pc) {
              ++stats.crs_hit;
              runtime_trace_event(RUNTIME_TRACE_CALL, pc, pc, g_crs_depth,
                                  (i == g_crs_depth) ? 2u : 5u);
@@ -413,7 +424,7 @@ index 0238a6a..c3fb09d 100644
          }
      }
 diff --git a/runner/src/tier3.cpp b/runner/src/tier3.cpp
-index 87a1660..9327248 100644
+index 7c87204..86d7d4c 100644
 --- a/runner/src/tier3.cpp
 +++ b/runner/src/tier3.cpp
 @@ -21,6 +21,9 @@
@@ -426,7 +437,7 @@ index 87a1660..9327248 100644
  #include "dispatch_lookup.h"
  #include "state.h"
  #include "io.h"
-@@ -561,7 +564,11 @@ static void tier3_run_impl(uint32_t /*entry*/, bool single_step) {
+@@ -558,7 +561,11 @@ static void tier3_run_impl(uint32_t /*entry*/, bool single_step) {
              pending_thumb = ic.cpsr.t;
              pending_kind = TIER3_COVERAGE_CALL;
              pending_caller = pc;
@@ -439,10 +450,10 @@ index 87a1660..9327248 100644
              // A BX/LDM/POP return may interwork.  The call was pushed in the
              // caller's pre-branch mode above, but matching must use the
 diff --git a/runner/tests/gpu2d_window_test.cpp b/runner/tests/gpu2d_window_test.cpp
-index 3aa1acc..fe76725 100644
+index 43b756c..84cfee5 100644
 --- a/runner/tests/gpu2d_window_test.cpp
 +++ b/runner/tests/gpu2d_window_test.cpp
-@@ -842,6 +842,23 @@ bool test_dungeon_camera_midpoint() {
+@@ -1110,6 +1110,23 @@ bool test_dungeon_camera_midpoint() {
          if (width == 448 && mid[width + left - 1] != to_rgb32(blend(blue, red, 8, 8)))
              return false;
  

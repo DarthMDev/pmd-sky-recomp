@@ -1,7 +1,8 @@
 diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
+index ebf8e3c..39c2b6b 100644
 --- a/runner/src/frontend.cpp
 +++ b/runner/src/frontend.cpp
-@@ -218,6 +218,9 @@
+@@ -229,6 +229,9 @@ void observe_top_black_bands(const uint32_t* pixels, uint64_t frame,
  #include "ui/guest_ui_state.hpp"
  #include "ui/settings_overlay.hpp"
  #include "ui/remaster_hud.hpp"
@@ -10,8 +11,8 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
 +#endif
  
  #include "frontend_latency.h"
- 
-@@ -1310,6 +1313,8 @@
+ #include "frontend_window_pair.h"
+@@ -1294,6 +1297,8 @@ struct FrontendPresentation {
      bool bottom_main = false;
      bool show_inset = false;
      bool sky_adaptive = false;
@@ -20,8 +21,8 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
      SkyPostFilter post_filter = SkyPostFilter::None;
      SDL_Window* windows[2]{};
      SDL_Renderer* renderers[2]{};
-@@ -1321,6 +1326,18 @@
-     int configured_sample_scale = 1;
+@@ -1305,6 +1310,18 @@ struct FrontendPresentation {
+     int canvas_height = kScreenHeight * 2;
      int sample_scale = 1;
      uint8_t antialiasing = 0;
 +#if defined(SKY_HAVE_METAL_HD)
@@ -38,18 +39,18 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
 +    }
  };
  
- // docs/frame_interpolation.md, MVP blend mode. Holds the previous DS frame's
-@@ -1374,6 +1391,9 @@
+ #if NDS_STANDARD_REVIEW
+@@ -1396,6 +1413,9 @@ uint32_t fullscreen_flags(NdsFullscreenMode mode) {
  #endif
  
  void destroy_presentation(FrontendPresentation& presentation) {
 +#if defined(SKY_HAVE_METAL_HD)
 +    for (auto& metal : presentation.metal) metal.reset();
 +#endif
-     for (SDL_Texture*& texture : presentation.sample_targets) {
-         if (texture) SDL_DestroyTexture(texture);
-         texture = nullptr;
-@@ -1905,6 +1925,17 @@
+ #if defined(NDS_HAVE_COMPUTE_RENDERER)
+     // Interop resources borrow the SDL renderer. Release them while both
+     // that renderer and the producer GL context still exist, including errors.
+@@ -1978,6 +1998,17 @@ bool create_presentation(const NdsFrontendOptions& options,
          presentation.window_ids[screen] =
              SDL_GetWindowID(presentation.windows[screen]);
      }
@@ -67,7 +68,7 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
      return true;
  }
  
-@@ -1938,11 +1969,40 @@
+@@ -2011,11 +2042,41 @@ void draw_post_filter(SDL_Renderer* renderer, const SDL_Rect& destination,
      }
  }
  
@@ -80,18 +81,19 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
 +}
 +
  void render_screen(FrontendPresentation& presentation, int screen,
--                   const SDL_Rect& destination) {
+-                   const SDL_Rect& destination, uint8_t opacity = 255) {
 +                   const SDL_Rect& destination,
 +                   const uint32_t* pixels = nullptr,
-+                   const skyrecomp::shaders::GuestWeatherState* weather = nullptr) {
++                   const skyrecomp::shaders::GuestWeatherState* weather = nullptr,
++                   uint8_t opacity = 255) {
      SDL_Renderer* renderer = presentation.renderers[screen];
      SDL_Texture* source = presentation.textures[screen];
      SDL_Rect source_rect{0, 0, presentation.screen_widths[screen], kScreenHeight};
 +#if defined(SKY_HAVE_METAL_HD)
 +    if (presentation.uses_metal(screen)) {
 +        auto& metal = presentation.metal[presentation.separate ? screen : 0];
-+        if (metal->Draw(destination, pixels, source_rect.w, source_rect.h,
-+                        presentation.shader_filter, weather)) return;
++        if (opacity == 255 && metal->Draw(destination, pixels, source_rect.w, source_rect.h,
++                                          presentation.shader_filter, weather)) return;
 +        if (weather) {
 +            static std::vector<uint32_t> fallback;
 +            fallback.assign(pixels, pixels + source_rect.w * source_rect.h);
@@ -109,7 +111,7 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
      if (presentation.sample_scale > 1 && presentation.sample_targets[screen]) {
          const SDL_Rect sample_rect{
              0, 0, source_rect.w * presentation.sample_scale,
-@@ -1964,6 +2024,7 @@
+@@ -2050,6 +2111,7 @@ void render_screen(FrontendPresentation& presentation, int screen,
  
  void apply_sky_shader_filter(FrontendPresentation& presentation,
                               skyrecomp::shaders::ShaderFilterPreset filter) {
@@ -117,7 +119,7 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
      bool linear = true;
      presentation.post_filter = SkyPostFilter::None;
      switch (filter) {
-@@ -2182,7 +2243,9 @@
+@@ -2255,7 +2317,9 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
                                    bool virtual_stylus_visible,
                                    float virtual_stylus_x,
                                    float virtual_stylus_y,
@@ -128,7 +130,7 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
  #if defined(NDS_HAVE_COMPUTE_RENDERER)
                                    ,const NdsComputePresentationFrame* owned = nullptr
  #endif
-@@ -2242,15 +2305,14 @@
+@@ -2452,15 +2516,14 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
      else
          top_pixels = runtime_menu_overlay(runtime_ui, top_pixels, top_width, kScreenHeight);
      uint64_t start = SDL_GetPerformanceCounter();
@@ -144,14 +146,14 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
 +    if (!presentation.uses_metal(1)) upload_screen(presentation, 1, bottom_pixels, bottom_width);
      ticks.upload += SDL_GetPerformanceCounter() - start;
 +    const uint32_t* pixels[]{top_pixels, bottom_pixels};
-+    const auto render_lcd = [&](int screen, const SDL_Rect& destination) {
++    const auto render_lcd = [&](int screen, const SDL_Rect& destination, uint8_t opacity = 255) {
 +        render_screen(presentation, screen, destination, pixels[screen],
-+                      screen == weather_screen ? weather : nullptr);
++                      screen == weather_screen ? weather : nullptr, opacity);
 +    };
      if (!presentation.separate) {
          SDL_Renderer* renderer = presentation.renderers[0];
          start = SDL_GetPerformanceCounter();
-@@ -2262,14 +2324,14 @@
+@@ -2472,14 +2535,14 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
                  ? presentation.screen_widths[1]
                  : presentation.screen_widths[0];
              const SDL_Rect main_rect{0, 0, main_width, kScreenHeight};
@@ -168,18 +170,24 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
              }
              draw_savestate_notice(renderer, main_rect, savestate_notice);
          } else {
-@@ -2281,8 +2343,8 @@
-                 (presentation.canvas_width -
-                  presentation.screen_widths[1]) / 2,
-                 kScreenHeight, presentation.screen_widths[1], kScreenHeight};
--            render_screen(presentation, 0, top_rect);
--            render_screen(presentation, 1, bottom_rect);
-+            render_lcd(0, top_rect);
-+            render_lcd(1, bottom_rect);
-             if (virtual_stylus_visible)
-                 draw_virtual_stylus(renderer, native_touch_rect(presentation, bottom_rect),
+@@ -2498,11 +2561,11 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
+                 draw_virtual_stylus(renderer, native_touch_rect(presentation, touch),
                                      virtual_stylus_x, virtual_stylus_y);
-@@ -2304,7 +2366,7 @@
+             };
+-            render_screen(presentation, int(placement.main_screen),
+-                          placement.main_screen ? bottom_rect : top_rect);
++            render_lcd(int(placement.main_screen),
++                       placement.main_screen ? bottom_rect : top_rect);
+             if (placement.main_screen == 1) pointer();
+-            render_screen(presentation, int(placement.main_screen ^ 1u),
+-                          placement.main_screen ? top_rect : bottom_rect,
+-                          nds_screen_opacity(placement, placement.main_screen ^ 1u));
++            render_lcd(int(placement.main_screen ^ 1u),
++                       placement.main_screen ? top_rect : bottom_rect,
++                       nds_screen_opacity(placement, placement.main_screen ^ 1u));
+             if (placement.main_screen == 0) pointer();
+             draw_savestate_notice(renderer,
+@@ -2525,7 +2589,7 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
          start = SDL_GetPerformanceCounter();
          SDL_SetRenderDrawColor(renderer, 20, 20, 20, 255);
          SDL_RenderClear(renderer);
@@ -188,7 +196,7 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
          if (screen == 1 && virtual_stylus_visible)
              draw_virtual_stylus(renderer, native_touch_rect(presentation, screen_rect),
                                  virtual_stylus_x, virtual_stylus_y);
-@@ -4665,6 +4727,8 @@
+@@ -5046,6 +5110,8 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
              frame_sky_state.weather_ambient_bloom;
          const bool fps_meter_frame = frame_sky_state.show_fps_meter;
          const bool game_on_bottom = sky_dungeon && sky_game_screen == 1;
@@ -197,7 +205,7 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
          const int game_width = game_on_bottom ? bottom_width : top_width;
          const uint32_t*& game_pixels = game_on_bottom ? bottom_pixels : top_pixels;
          if ((single_screen_frame || weather_bloom_frame || fps_meter_frame) &&
-@@ -4678,25 +4742,29 @@
+@@ -5059,25 +5125,29 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                  have_mainram ? mainram.len : 0);
              const size_t count = static_cast<size_t>(game_width) *
                                   static_cast<size_t>(kScreenHeight);
@@ -236,7 +244,7 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
                  skyrecomp::ui::RemasterHud::RenderFpsMeter(
                      std::span<uint32_t>(present_overlay_surface.data(), count),
                      game_width, kScreenHeight, fps_current);
-@@ -4849,7 +4917,8 @@
+@@ -5230,7 +5300,8 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                  runtime_ui,
                  mph_prime_virtual_stylus || generic_virtual_stylus,
                  mph_virtual_x, mph_virtual_y,
@@ -246,7 +254,7 @@ diff --git a/runner/src/frontend.cpp b/runner/src/frontend.cpp
              if (!synthetic_ticks.ok) {
                  compute_failed = true;
                  running = false;
-@@ -4873,7 +4942,8 @@
+@@ -5254,7 +5325,8 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
              runtime_ui,
              mph_prime_virtual_stylus || generic_virtual_stylus,
              mph_virtual_x, mph_virtual_y,

@@ -1,10 +1,11 @@
+diff --git a/runner/src/gpu2d.cpp b/runner/src/gpu2d.cpp
+index d33bc7d..b86885a 100644
 --- a/runner/src/gpu2d.cpp
 +++ b/runner/src/gpu2d.cpp
-@@ -2938,4 +2938,121 @@
- }
+@@ -3332,6 +3332,123 @@ void composite_adaptive_frame(const AdaptiveCtx& ctx) {
  
  }  // namespace
-+
+ 
 +
 +struct Wide2dBgLine {
 +    std::array<uint16_t, kMaxAdaptiveWidth> color{};
@@ -121,12 +122,14 @@
 +    }
 +    return true;
 +}
- 
-@@ -2954,6 +3071,21 @@
-     if (output_width < 256 || (output_width == 256 && !g_hd_emit_enabled)) {
++
+ const uint32_t* nds_gpu2d_adaptive_framebuffer(int screen, uint16_t* width) {
+ #if defined(NDS_HAVE_COMPUTE_RENDERER)
+     if(nds_survivor_host_enabled())
+@@ -3352,6 +3469,21 @@ const uint32_t* nds_gpu2d_adaptive_framebuffer(int screen, uint16_t* width) {
          if (width) *width = 256;
          return native;
-+    }
+     }
 +    static bool logged_adaptive_top = false;
 +    if (!logged_adaptive_top && screen == 0 && output_width > 256) {
 +        logged_adaptive_top = true;
@@ -141,10 +144,11 @@
 +                     static_cast<int>(nds_gpu3d_render_xpos()),
 +                     g_adaptive_center_native ? 1 : 0,
 +                     g_adaptive_center_max_polygons);
-     }
++    }
  
      AdaptiveFrame& adaptive = g_adaptive_frame[screen & 1];
-@@ -2990,6 +3122,16 @@
+     if (width) *width = static_cast<uint16_t>(output_width);
+@@ -3387,6 +3519,16 @@ const uint32_t* nds_gpu2d_adaptive_framebuffer(int screen, uint16_t* width) {
      const uint32_t mode = (u.dispcnt >> 16) & 3u;
      const bool bg0_3d = (u.dispcnt & 0x8u) != 0 &&
                          (u.dispcnt & 0x100u) != 0;
