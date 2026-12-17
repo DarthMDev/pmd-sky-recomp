@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.12.2",
+  "checkpoint_id": "01MA13886C6F5NQZ2PYF5GEWGE",
+  "strategy": "manual-commit",
+  "branch": "main",
+  "checkpoints_count": 1,
+  "files_touched": [
+    ".github/workflows/ci.yml",
+    ".github/workflows/ios.yml",
+    "CMakePresets.json",
+    "README.md",
+    "patches/ndsrecomp-sky-entity-interpolation.patch",
+    "patches/ndsrecomp-sky-ground-interpolation.patch",
+    "patches/ndsrecomp-sky-settings-overlay.patch",
+    "patches/ndsrecomp-sky-ultrawide.patch",
+    "runtime/CMakeLists.txt",
+    "runtime/ios/CMakeLists.txt",
+    "runtime/ios/Info.plist",
+    "scripts/build.py",
+    "scripts/build_ios.py",
+    "scripts/package_macos_app.py",
+    "scripts/package_release.py",
+    "src/SkyRecompiled.Launcher/Program.cs",
+    "src/SkyRecompiled.Launcher/Views/MainWindow.axaml"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "redaction": {
+    "replacements": 14,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 14,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

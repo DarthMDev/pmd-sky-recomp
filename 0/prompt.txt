@@ -1,0 +1,6 @@
+theres a widescreen issue that needs to be fixed and put in a hotfix release
+also compared to the earlier major release (2 something) fps seems lower? performance lower? (getting under 30 fps on a powerful macbook)
+
+---
+
+continue
