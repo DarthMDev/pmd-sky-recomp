@@ -72,10 +72,52 @@ int RunTest(SDL_Renderer* renderer) {
         return 1;
     const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> masks(
         SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface);
-    return masks && CheckPixel(masks.get(), 0, 1, 0xFF737373u) &&
-           CheckPixel(masks.get(), 1, 1, gray) &&
-           CheckPixel(masks.get(), 10, 0, gray) &&
-           CheckPixel(masks.get(), 10, 3, 0xFF747474u) ? 0 : 1;
+    if (!masks || !CheckPixel(masks.get(), 0, 1, 0xFF737373u) ||
+        !CheckPixel(masks.get(), 1, 1, gray) ||
+        !CheckPixel(masks.get(), 10, 0, gray) ||
+        !CheckPixel(masks.get(), 10, 3, 0xFF747474u))
+        return 1;
+
+    // Vertical letterbox: target is 24x24 with 12x8 integer logical size -> logical_rect=(0,4,24,16).
+    const std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> letterbox_target(
+        SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, 24, 24),
+        SDL_DestroyTexture);
+    if (!letterbox_target || !SDL_SetRenderTarget(renderer, letterbox_target.get()) ||
+        !SDL_SetRenderLogicalPresentation(renderer, 12, 8, SDL_LOGICAL_PRESENTATION_INTEGER_SCALE) ||
+        !SDL_SetRenderDrawColor(renderer, 11, 22, 33, 255) || !SDL_RenderClear(renderer))
+        return 1;
+    constexpr uint32_t green = 0xFF11AA22u;
+    if (!presenter->Draw({0, 0, 12, 8}, &green, 1, 1, ShaderFilterPreset::Nearest, nullptr) ||
+        !SDL_SetRenderLogicalPresentation(renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED))
+        return 1;
+    const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> letterbox_surface(
+        SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface);
+    if (!letterbox_surface ||
+        !CheckPixel(letterbox_surface.get(), 2, 3, 0xFF0B1621u) ||
+        !CheckPixel(letterbox_surface.get(), 2, 4, green) ||
+        !CheckPixel(letterbox_surface.get(), 2, 19, green) ||
+        !CheckPixel(letterbox_surface.get(), 2, 20, 0xFF0B1621u))
+        return 1;
+
+    // Horizontal pillarbox: target is 32x16 with 12x8 integer logical size -> logical_rect=(4,0,24,16).
+    const std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> pillarbox_target(
+        SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, 32, 16),
+        SDL_DestroyTexture);
+    if (!pillarbox_target || !SDL_SetRenderTarget(renderer, pillarbox_target.get()) ||
+        !SDL_SetRenderLogicalPresentation(renderer, 12, 8, SDL_LOGICAL_PRESENTATION_INTEGER_SCALE) ||
+        !SDL_SetRenderDrawColor(renderer, 11, 22, 33, 255) || !SDL_RenderClear(renderer))
+        return 1;
+    constexpr uint32_t blue = 0xFF2244EEu;
+    if (!presenter->Draw({0, 0, 12, 8}, &blue, 1, 1, ShaderFilterPreset::Nearest, nullptr) ||
+        !SDL_SetRenderLogicalPresentation(renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED))
+        return 1;
+    const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> pillarbox_surface(
+        SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface);
+    return pillarbox_surface &&
+           CheckPixel(pillarbox_surface.get(), 3, 2, 0xFF0B1621u) &&
+           CheckPixel(pillarbox_surface.get(), 4, 2, blue) &&
+           CheckPixel(pillarbox_surface.get(), 27, 2, blue) &&
+           CheckPixel(pillarbox_surface.get(), 28, 2, 0xFF0B1621u) ? 0 : 1;
 }
 
 } // namespace

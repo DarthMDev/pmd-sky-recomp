@@ -68,10 +68,20 @@ bool MetalHdPresenter::Draw(const SDL_Rect& destination, const uint32_t* pixels,
         SDL_FRect logical_rect{};
         int logical_width = 0, logical_height = 0;
         int output_width = 0, output_height = 0;
+        // SDL_GetCurrentRenderOutputSize reflects logical presentation scaling,
+        // so query the physical render target or backbuffer size for scissoring.
+        if (SDL_Texture* target = SDL_GetRenderTarget(state.renderer)) {
+            float target_w = 0.0f, target_h = 0.0f;
+            if (!SDL_GetTextureSize(target, &target_w, &target_h)) return false;
+            output_width = static_cast<int>(target_w);
+            output_height = static_cast<int>(target_h);
+        } else if (!SDL_GetRenderOutputSize(state.renderer, &output_width, &output_height)) {
+            return false;
+        }
         if (!SDL_GetRenderLogicalPresentation(state.renderer, &logical_width, &logical_height, nullptr) ||
             !SDL_GetRenderLogicalPresentationRect(state.renderer, &logical_rect) ||
-            !SDL_GetCurrentRenderOutputSize(state.renderer, &output_width, &output_height) ||
-            logical_width <= 0 || logical_height <= 0 || logical_rect.w <= 0 || logical_rect.h <= 0)
+            logical_width <= 0 || logical_height <= 0 || logical_rect.w <= 0 || logical_rect.h <= 0 ||
+            output_width <= 0 || output_height <= 0)
             return false;
 
         const double scale_x = logical_rect.w / logical_width;
