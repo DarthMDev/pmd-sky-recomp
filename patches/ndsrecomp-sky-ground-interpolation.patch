@@ -37,7 +37,7 @@ index 6b34b64..54bb14a 100644
                          entity_raster = {};
                          // A load re-primes the machine, so it also opens a new
                          // digest epoch: it is the only alignment point two
-@@ -4893,22 +4901,31 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -4893,22 +4901,37 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
          }
  #endif
          set_sky_culling_width(nds_gpu3d_output_width());
@@ -49,15 +49,21 @@ index 6b34b64..54bb14a 100644
 -        if (!dungeon_camera_enabled && camera_interpolator.CurrentTick().tick_index != 0)
 +        if (!sky_midpoints_enabled && camera_interpolator.CurrentTick().tick_index != 0)
              camera_interpolator.Reset();
++        const bool track_ground = pmd_sky_rom && !cpu_handoff &&
++            (sky_midpoints_enabled || nds_gpu3d_output_width() > 256u);
 +        using skyrecomp::camera::GroundBackground;
 +        const auto mem_before = sky_memory();
-+        auto ground_before = sky_midpoints_enabled ? camera_hook.ReadGroundCameraFrame(mem_before)
-+                                                    : skyrecomp::camera::GroundCameraFrame{};
++        auto ground_before = track_ground ? camera_hook.ReadGroundCameraFrame(mem_before)
++                                          : skyrecomp::camera::GroundCameraFrame{};
 +        if (ground_before.identity)
 +            ground_before.screen = (nds_powercontrol9() & 0x8000u) ? 0 : 1;
-+        const auto background_before_frame = sky_midpoints_enabled ? ground_before.background
-+                                                                   : ground_background();
-+        const bool capture_ground = ground_before.Scrolls();
++        const auto background_before_frame =
++            (track_ground && ground_before.background != GroundBackground::Unknown)
++                ? ground_before.background
++                : ground_background();
++        const bool capture_ground = sky_midpoints_enabled
++            ? ground_before.Scrolls()
++            : (ground_before.background == GroundBackground::WideMap);
          uint64_t dungeon_before_raster = 0;
          bool valid_dungeon_raster = false;
 -        if (dungeon_camera_enabled) {
@@ -76,7 +82,7 @@ index 6b34b64..54bb14a 100644
          const uint64_t phase0 = SDL_GetPerformanceCounter();
          uint64_t latency_cycles_emu = latency_trace ? nds_frontend_latency::cycles() : 0;
          uint64_t worker_emu_begin=phase0, worker_emu_end=phase0;
-@@ -5052,6 +5069,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -5052,6 +5075,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
          int sky_game_screen = 0;
          bool sky_dungeon = false;
          uint64_t current_dungeon_identity = 0;
@@ -88,7 +94,7 @@ index 6b34b64..54bb14a 100644
          skyrecomp::camera::DungeonCameraPosition raster_camera{};
  #if defined(NDS_HAVE_COMPUTE_RENDERER)
          const auto* survivor_frame=cpu_handoff?presented->gl.survivors:
-@@ -5093,7 +5115,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -5093,7 +5121,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                  const uint32_t dungeon = mem.resolve_dungeon_ptr(hud_region);
                  sky_dungeon = dungeon != 0;
                  current_dungeon_identity = dungeon_identity(mem, dungeon);
@@ -97,22 +103,24 @@ index 6b34b64..54bb14a 100644
                      uint16_t scroll_x = 0, scroll_y = 0;
                      // This is the serial path. Check the floor on both sides
                      // of the raster before pairing its scroll with guest RAM.
-@@ -5107,9 +5129,40 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -5107,9 +5135,43 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                      }
                  }
                  const int width = nds_gpu3d_output_width();
-+                if (sky_midpoints_enabled && !sky_dungeon) {
++                if (track_ground && !sky_dungeon) {
 +                    current_ground = camera_hook.ReadGroundCameraFrame(mem);
 +                    if (current_ground.identity) current_ground.screen = sky_game_screen;
-+                    ground_cut = !ground_before.SameScene(current_ground) ||
-+                                 !previous_ground.SameScene(current_ground);
++                    if (sky_midpoints_enabled) {
++                        ground_cut = !ground_before.SameScene(current_ground) ||
++                                     !previous_ground.SameScene(current_ground);
++                    }
 +                    if (capture_ground && ground_before.SameScene(current_ground)) {
 +                        for (size_t bg = 0; bg < ground_layers.size(); ++bg) {
 +                            const auto& layer = current_ground.layers[bg];
 +                            if (!layer.map) continue;
 +                            ground_layers[bg].map = {ground_maps[bg].entries.data(),
 +                                                     layer.scroll_x, layer.scroll_y};
-+                            if (!ground_cut) {
++                            if (sky_midpoints_enabled && !ground_cut) {
 +                                const auto& prev = previous_ground.layers[bg];
 +                                const int dx = prev.x - layer.x;
 +                                const int dy = prev.y - layer.y;
@@ -136,11 +144,12 @@ index 6b34b64..54bb14a 100644
                  if (width > 256) {
 -                    using skyrecomp::camera::GroundBackground;
 -                    const auto after = ground_background();
-+                    const auto after = sky_midpoints_enabled ? current_ground.background : ground_background();
++                    const auto after = (track_ground && current_ground.background != GroundBackground::Unknown)
++                        ? current_ground.background : ground_background();
                      NdsGpu2dScene scene = NdsGpu2dScene::Unknown;
                      NdsGpu2dDungeonMap map{};
                      if (sky_dungeon) {
-@@ -5125,10 +5178,18 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -5125,10 +5187,23 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                                 after == GroundBackground::WideMap) {
                          scene = NdsGpu2dScene::ScrollingGroundMap;
                      }
@@ -148,10 +157,15 @@ index 6b34b64..54bb14a 100644
 -                        top_pixels = nds_gpu2d_adaptive_framebuffer(0, &top_width, scene, &map);
 -                    else
 -                        bottom_pixels = nds_gpu2d_adaptive_framebuffer(1, &bottom_width, scene, &map);
-+                    const auto* ground_pixels = valid_ground_raster
-+                        ? nds_gpu2d_ground_camera_frame(sky_game_screen, width, ground_layers, nullptr, true)
-+                        : nullptr;
-+                    if (valid_ground_raster && !ground_pixels) valid_ground_raster = false;
++                    else {
++                        scene = NdsGpu2dScene::StaticPicture;
++                    }
++                    const auto* ground_pixels =
++                        (valid_ground_raster && scene == NdsGpu2dScene::ScrollingGroundMap)
++                            ? nds_gpu2d_ground_camera_frame(sky_game_screen, width, ground_layers, nullptr, true)
++                            : nullptr;
++                    if (valid_ground_raster && scene == NdsGpu2dScene::ScrollingGroundMap && !ground_pixels)
++                        valid_ground_raster = false;
 +                    auto& pixels = sky_game_screen == 0 ? top_pixels : bottom_pixels;
 +                    auto& screen_width = sky_game_screen == 0 ? top_width : bottom_width;
 +                    if (ground_pixels) {
@@ -163,7 +177,7 @@ index 6b34b64..54bb14a 100644
                  }
              } else {
                  if (((options.adaptive_screens & NDS_ADAPTIVE_TOP) || native_hd) && !direct_present)
-@@ -5328,15 +5389,18 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -5328,15 +5403,18 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                  set_render_logical_size(presentation.renderers[0], layout_w, presentation.pip ? kScreenHeight : kScreenHeight * 2);
              }
          }
@@ -185,7 +199,7 @@ index 6b34b64..54bb14a 100644
              !direct_present &&
              blend_cache.widths[0] == top_width &&
              blend_cache.widths[1] == bottom_width && audio_started &&
-@@ -5347,7 +5411,8 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -5347,7 +5425,8 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
              bool camera_cut = false;
              bool camera_moved = false;
              bool entities_moved = false;
@@ -195,11 +209,13 @@ index 6b34b64..54bb14a 100644
                  const auto camera_frame = camera_interpolator.EvaluateSubFrame(0.5f);
                  camera_cut = camera_frame.camera_snapped;
                  const int16_t dx = camera_frame.camera_subpixel_dx_q8;
-@@ -5371,16 +5436,35 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -5371,16 +5450,37 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                      }
                  }
              }
++            const int midpoint_width = midpoint_screen == 0 ? top_width : bottom_width;
 +            if (valid_ground_raster && previous_ground_raster &&
++                (midpoint_width == 256 || current_ground.background == GroundBackground::WideMap) &&
 +                !fps_meter_frame && !recomp_runtime_ui_is_open(runtime_ui)) {
 +                midpoint_screen = sky_game_screen;
 +                for (size_t bg = 0; bg < ground_layers.size(); ++bg) {
@@ -213,7 +229,7 @@ index 6b34b64..54bb14a 100644
 +                entities_moved = entity_raster.MidpointOffsets(0, 0, offsets);
 +                if (ground_camera_moved || entities_moved)
 +                    camera_pixels = nds_gpu2d_ground_camera_frame(
-+                        midpoint_screen, midpoint_screen == 0 ? top_width : bottom_width,
++                        midpoint_screen, midpoint_width,
 +                        ground_layers, entities_moved ? &offsets : nullptr);
 +            }
              if (camera_pixels) {
@@ -233,7 +249,7 @@ index 6b34b64..54bb14a 100644
                      blend_half(blend_cache.previous[screen].data(), midpoint[screen],
                                 blend_cache.blended[screen].data(),
                                 blend_cache.previous[screen].size());
-@@ -5405,11 +5489,14 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -5405,11 +5505,14 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                  phase_swap_ticks += synthetic_ticks.swap;
                  ++synthetic_presents;
                  if (camera_pixels && camera_moved) ++dungeon_camera_presents;
@@ -249,7 +265,7 @@ index 6b34b64..54bb14a 100644
          previous_game_screen = sky_game_screen;
          previous_dungeon_identity = current_dungeon_identity;
          const PresentationTicks presentation_ticks = present_screens(
-@@ -5738,14 +5825,15 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
+@@ -5738,14 +5841,15 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
              phase_swap_ticks * tick_seconds);
          std::fprintf(stderr,
              "[sdl] frame interpolation: mode=%s active=%u refresh=%dHz "
@@ -670,6 +686,15 @@ index 385baf2..ce40725 100644
  const uint32_t* nds_gpu2d_adaptive_framebuffer(int screen, uint16_t* width,
      NdsGpu2dScene scene, const NdsGpu2dDungeonMap* dungeon_map) {
  #if defined(NDS_HAVE_COMPUTE_RENDERER)
+@@ -3931,6 +4124,8 @@ const uint32_t* nds_gpu2d_adaptive_framebuffer(int screen, uint16_t* width,
+     if (g_adaptive_center_native ||
+         (scene == NdsGpu2dScene::StaticPicture && output_width > 256))
+         return center_native(NDS_GPU2D_ADAPTIVE_CENTER_NATIVE);
++    if (scene == NdsGpu2dScene::ScrollingGroundMap && output_width > 256)
++        return center_native(NDS_GPU2D_ADAPTIVE_HUD_BG);
+     if (g_adaptive_center_max_polygons != 0u &&
+         nds_gpu3d_render_polygon_count() <= g_adaptive_center_max_polygons &&
+         !nds_gpu3d_projection_has_perspective())
 diff --git a/runner/src/gpu2d.h b/runner/src/gpu2d.h
 index 071eed3..277dba5 100644
 --- a/runner/src/gpu2d.h
@@ -824,7 +849,7 @@ index 84cfee5..c5f5501 100644
                  bg_vram[96] = 0x22u; // outside the native view
              } else {
                  g_unit[0].bgcnt[3] ^= 1u;
-@@ -1168,6 +1169,90 @@ bool test_dungeon_camera_midpoint() {
+@@ -1168,6 +1169,128 @@ bool test_dungeon_camera_midpoint() {
      return true;
  }
  
@@ -912,10 +937,48 @@ index 84cfee5..c5f5501 100644
 +    return filtered && eva_rejected && evb_rejected;
 +}
 +
++bool test_sky_static_and_ground_fallback_centered() {
++    nds_gpu2d_reset();
++    std::array<uint8_t, 0x4000> bg_vram{};
++    g_test_powercontrol = 0x8002u;
++    g_3d_output_width = 342;
++    g_3d_line.fill(0);
++    g_view = {};
++    g_view.bg[0] = bg_vram.data();
++    std::fill_n(bg_vram.data() + 32, 32, 0x11u);
++    for (int i = 0x800; i < 0x1000; i += 2) bg_vram[i] = 1;
++    write16(g_palette, 2, 0x001Fu);
++    g_unit[0].dispcnt = 0x00010308u; // mode 1, BG0 3D + BG1 text
++    g_unit[0].bgcnt[1] = 0x0100u;    // screen base 1 (0x0800), char base 0
++    nds_gpu2d_set_adaptive_hud_anchor(true, 64, true);
++
++    nds_gpu2d_start_frame();
++    for (int y = 0; y < 192; ++y) nds_gpu2d_render_scanline(y);
++    nds_gpu2d_finish_frame();
++
++    const uint32_t* native = nds_gpu2d_framebuffer(0);
++    bool ok = true;
++    for (const auto scene : {NdsGpu2dScene::StaticPicture, NdsGpu2dScene::ScrollingGroundMap}) {
++        uint16_t width = 0;
++        const uint32_t* wide = nds_gpu2d_adaptive_framebuffer(0, &width, scene);
++        if (width != 342) { ok = false; break; }
++        for (int y = 0; y < 192 && ok; ++y) {
++            const uint32_t* row = wide + y * 342;
++            ok &= std::all_of(row, row + 43, [](uint32_t c) { return c == 0xFF000000u; });
++            ok &= std::equal(native + y * 256, native + (y + 1) * 256, row + 43);
++            ok &= std::all_of(row + 43 + 256, row + 342, [](uint32_t c) { return c == 0xFF000000u; });
++        }
++    }
++    nds_gpu2d_set_adaptive_hud_anchor(false, 64, false);
++    g_3d_output_width = 256;
++    g_view = {};
++    return ok;
++}
++
  bool test_adaptive_window_x() {
      // HUD-sourced columns keep their native coordinate; margins clamp to the
      // nearest native edge column instead of wrapping through uint8_t.
-@@ -1424,10 +1509,17 @@ void nds_gpu3d_sync_display_frame() {
+@@ -1424,10 +1547,17 @@ void nds_gpu3d_sync_display_frame() {
  }
  const uint8_t* nds_vram_renderer_palette(int) { return g_palette.data(); }
  const uint8_t* nds_vram_renderer_oam(int) { return g_oam.data(); }
@@ -934,11 +997,12 @@ index 84cfee5..c5f5501 100644
  uint32_t nds_vram_read_obj_extpal(int, uint32_t, uint32_t) { return 0; }
  bool nds_vram_lcdc_mapped(unsigned) { return g_lcdc_mapped; }
  uint8_t* nds_vram_bank_data(unsigned) { return g_capture_bank.data(); }
-@@ -1716,6 +1808,7 @@ int main() {
+@@ -1716,6 +1846,8 @@ int main() {
      if (!test_adaptive_affine_tiles()) return 29;
      if (!test_bottom_dungeon_margins()) return 30;
      if (!test_dungeon_camera_midpoint()) return 31;
 +    if (!test_ground_camera_midpoint()) return 32;
++    if (!test_sky_static_and_ground_fallback_centered()) return 33;
      nds_gpu2d_set_wide_affine(false);
      return 0;
  }

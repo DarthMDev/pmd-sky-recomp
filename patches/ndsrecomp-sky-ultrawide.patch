@@ -817,7 +817,7 @@ index a1d8293..9f44231 100644
 +            int sx = a1 & 0x1FFu;
 +            // Sky submits dungeon pieces in the interval [-160, 352) at
 +            // 448px. Their 9-bit coordinates are unique over that interval.
-+            const int x_wrap = wide_dungeon ? (256 + (kMaxAdaptiveWidth - 256) / 2) : 256;
++            const int x_wrap = wide_dungeon ? (256 + (448 - 256) / 2) : 256;
 +            if (sx >= x_wrap) sx -= 512;
              int output_sx = sx;
              if (out_width > 256) {

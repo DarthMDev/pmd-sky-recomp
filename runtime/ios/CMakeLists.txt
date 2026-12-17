@@ -33,6 +33,10 @@ foreach(bank IN ITEMS NDS_TITLE_BANK_DIR NDS_TITLE_BANK_DIRS
         message(FATAL_ERROR "${bank} cannot be used in the ROM-free iOS build")
     endif()
 endforeach()
+if((NOT DEFINED NDS_BUILD_PROFILE OR NDS_BUILD_PROFILE STREQUAL "") AND
+   (NOT CMAKE_BUILD_TYPE OR CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$"))
+    set(NDS_BUILD_PROFILE "release" CACHE STRING "Engine build profile" FORCE)
+endif()
 add_subdirectory("${SKY_NDSRECOMP_DIR}/runner" runner EXCLUDE_FROM_ALL)
 
 find_package(Threads REQUIRED)

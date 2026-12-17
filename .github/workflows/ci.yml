@@ -383,22 +383,22 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/release-notes.md" <<'EOF'
-          ## What's new in v0.3.1-alpha
+          ## What's new in v0.3.2-alpha (Hotfix)
 
-          This update brings our core DS engine (`ndsrecomp`) up to date with a month of stability, audio, and graphics fixes:
+          This hotfix resolves two critical regressions introduced in `v0.3.1-alpha`:
 
-          ### Highlights
+          ### Fixes
 
-          - **More reliable save states & audio:** Fixes audio glitches when saving/loading states during music or sound changes, and keeps touch/save-state behavior consistent.
-          - **Cleaner visuals & widescreen:**
-            - Fixed vertical blue bars that could appear on the bottom screen during the boot/ESRB screen in widescreen.
-            - Smoother multi-threaded widescreen rendering and cleaner 3D depth/blending handling.
-          - **Better pacing & faster game prep:** Updated internal audio pacing and faster ROM/mod preparation when building custom profiles.
-          - **All v0.3.0-alpha features included:** In-game Online Friend Rescue Board, Desktop Launcher, 120Hz+ motion interpolation, Mac Metal shaders, and drag-and-drop asset mods.
+          - **Major performance & FPS fix:** Release builds were accidentally compiling with the unoptimized `quick` debug profile and development instruction hooks enabled, dropping performance below 30 FPS. Builds now properly use `NDS_BUILD_PROFILE=release` with full optimizations and diagnostic hooks disabled, restoring 60+ FPS performance across macOS, Windows, Linux, and iOS.
+          - **Widescreen smearing & splitting fix:**
+            - Fixed vertical band splitting and horizontal smearing in widescreen on the boot/ESRB screen, main menu, and cutscenes by disabling 3D-HUD band stretching and centering non-widescreen 2D scenes cleanly.
+            - Enabled Ground Mode widescreen rendering (e.g. Treasure Town, Sharpedo Bluff, and Wigglytuff's Guild) at 60Hz instead of only when 120Hz frame interpolation was active.
+            - Fixed 21:9 ultrawide left-margin dungeon sprite wrapping after `ndsrecomp` increased its max adaptive buffer width.
+          - **All v0.3.1-alpha & v0.3.0-alpha features included:** Online Friend Rescue Board, Desktop Launcher, 120Hz+ motion interpolation, Mac Metal shaders, and drag-and-drop asset mods.
 
           ### Good to know
 
-          - **Older save states:** Because the core engine was updated, save states created in `v0.3.0-alpha` or earlier may not load in `v0.3.1-alpha`. Your normal in-game `.sav` file is unaffected and continues to work!
+          - **Save states & saves:** Your `.sav` files continue to work normally.
           - **No game included:** Provide your own legally dumped *Pokémon Mystery Dungeon: Explorers of Sky* `.nds` file (USA or Europe).
           EOF
           release_flags=(--verify-tag)

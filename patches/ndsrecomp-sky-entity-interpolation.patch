@@ -178,7 +178,7 @@ index 158008d..385baf2 100644
              int sx = a1 & 0x1FFu;
 @@ -989,6 +996,7 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
              // 448px. Their 9-bit coordinates are unique over that interval.
-             const int x_wrap = wide_dungeon ? (256 + (kMaxAdaptiveWidth - 256) / 2) : 256;
+             const int x_wrap = wide_dungeon ? (256 + (448 - 256) / 2) : 256;
              if (sx >= x_wrap) sx -= 512;
 +            if (offsets) sx += ((*offsets)[n][0] + tap_x) >> 1;
              int output_sx = sx;

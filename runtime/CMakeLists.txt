@@ -61,6 +61,10 @@ else()
 endif()
 
 if(EXISTS "${_sky_gen_dir}/arm9_bios.c")
+    if((NOT DEFINED NDS_BUILD_PROFILE OR NDS_BUILD_PROFILE STREQUAL "") AND
+       CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$")
+        set(NDS_BUILD_PROFILE "release" CACHE STRING "Engine build profile" FORCE)
+    endif()
     add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../third_party/ndsrecomp/runner" ndsrecomp)
     target_link_libraries(nds_runner PRIVATE sky_runtime_enhancements)
     if(APPLE AND NDS_SDL_BACKEND STREQUAL "SDL3")

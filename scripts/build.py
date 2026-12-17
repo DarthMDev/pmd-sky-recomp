@@ -574,9 +574,10 @@ def build_runner(
         "-B", str(runner_cmake_dir),
         f"-DSKY_RUNNER_OUTPUT_DIR={runner_build_dir}",
         "-G", "Ninja",
-        # Clear stale bank settings before selecting the requested region.
-        "-U", "NDS_TITLE_BANK_DIR*", "-U", "NDS_TITLE_ROM_SHA1*",
+        # Clear stale bank/profile settings before selecting the requested region/profile.
+        "-U", "NDS_TITLE_BANK_DIR*", "-U", "NDS_TITLE_ROM_SHA1*", "-U", "NDS_STANDARD_REVIEW",
         f"-DCMAKE_BUILD_TYPE={build_type}",
+        f"-DNDS_BUILD_PROFILE={'quick' if build_type == 'Debug' else 'release'}",
         "-DNDS_BOOTSTRAP_FIRMWARE=ON",
         f"-DNDS_ENABLE_COMPUTE_RENDERER={'OFF' if is_apple or sys.platform == 'win32' else 'ON'}",
         f"-DNDS_GENERATED_DIR={GENERATED_BIOS_DIR}",

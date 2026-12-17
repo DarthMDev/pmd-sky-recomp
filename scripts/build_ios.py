@@ -103,7 +103,7 @@ def main() -> None:
     cmake_dir = IOS_DIR / "cmake" / target.name
     run_cmd([
         "cmake", "-S", str(SOURCE_DIR), "-B", str(cmake_dir), "-G", "Ninja",
-        "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_SYSTEM_NAME=iOS",
+        "-DCMAKE_BUILD_TYPE=Release", "-DNDS_BUILD_PROFILE=release", "-DCMAKE_SYSTEM_NAME=iOS",
         f"-DCMAKE_OSX_SYSROOT={sdk}", "-DCMAKE_OSX_ARCHITECTURES=arm64",
         "-DCMAKE_OSX_DEPLOYMENT_TARGET=16.0",
         f"-DSKY_IOS_OUTPUT_DIR={target}",

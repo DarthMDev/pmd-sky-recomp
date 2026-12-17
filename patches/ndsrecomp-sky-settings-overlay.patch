@@ -491,10 +491,10 @@ index 73d919e..a82475a 100644
 +        } else {
 +            options.adaptive_screens = NDS_ADAPTIVE_NONE;
 +        }
-+        options.adaptive_hud_anchor = true;
-+        nds_gpu2d_set_adaptive_hud_anchor(true,
++        options.adaptive_hud_anchor = false;
++        nds_gpu2d_set_adaptive_hud_anchor(false,
 +                                          options.adaptive_hud_center_width,
-+                                          true);
++                                          false);
 +    }
 +    if (options.adaptive_screens & NDS_ADAPTIVE_TOP) {
 +        const uint16_t requested_width =
